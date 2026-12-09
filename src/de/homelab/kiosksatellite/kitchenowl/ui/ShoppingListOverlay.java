@@ -58,7 +58,9 @@ public final class ShoppingListOverlay implements OverlayFactory {
         LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         header.addView(title, titleLp);
 
-        TextView closeBtn = theme.button(context, "Schließen", false);
+        TextView closeBtn = new TextView(context);
+        closeBtn.setText("Schließen");
+        theme.stylePill(closeBtn, false);
         closeBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { onClose.run(); }
         });
