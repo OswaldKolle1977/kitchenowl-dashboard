@@ -5,17 +5,23 @@ import de.homelab.kiosksatellite.kitchenowl.model.KitchenOwlModels.RecipeDetail;
 import de.homelab.kiosksatellite.kitchenowl.model.KitchenOwlModels.RecipeIngredient;
 import de.homelab.kiosksatellite.kitchenowl.model.KitchenOwlModels.ShoppingItem;
 import de.homelab.kiosksatellite.kitchenowl.model.KitchenOwlModels.ShoppingList;
+import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.InetSocketAddress;
+import java.net.ProtocolException;
+import java.net.Socket;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import javax.net.ssl.SSLSocketFactory;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -54,13 +60,15 @@ public final class KitchenOwlApiClient {
         return lists;
     }
 
-    private List<ShoppingItem> fetchItemsForList(int shoppingListId, JSONArray fallbackItems) {
-        JSONArray itemsArray = null;
-        try {
-            String body = executeAuthorized("GET", "/api/shoppinglist/" + shoppingListId + "/items", null);
-            itemsArray = new JSONArray(body);
-        } catch (Exception ignored) {
-            itemsArray = fallbackItems;
+    private List<ShoppingItem> fetchItemsForList(int shoppingListId, JSONArray embeddedItems) {
+        JSONArray itemsArray = embeddedItems;
+        if (itemsArray == null) {
+            try {
+                String body = executeAuthorized("GET", "/api/shoppinglist/" + shoppingListId + "/items", null);
+                itemsArray = new JSONArray(body);
+            } catch (Exception ignored) {
+                itemsArray = null;
+            }
         }
         List<ShoppingItem> items = new ArrayList<>();
         if (itemsArray == null) return items;
@@ -68,9 +76,9 @@ public final class KitchenOwlApiClient {
         for (int i = 0; i < itemsArray.length(); i++) {
             JSONObject obj = itemsArray.optJSONObject(i);
             if (obj == null) continue;
-            int id = obj.optInt("id", i + 1);
+            int id = obj.optInt("id", -1);
             String name = safeString(obj, "name", "");
-            if (name.isEmpty()) continue;
+            if (id < 0 || name.isEmpty()) continue;
             String description = safeString(obj, "description", "");
             String category = extractCategory(obj);
             boolean completed = obj.optBoolean("done", false);
@@ -92,8 +100,19 @@ public final class KitchenOwlApiClient {
         executeAuthorized("POST", "/api/shoppinglist/" + shoppingListId + "/add-item-by-name", payload.toString());
     }
 
+    /**
+     * Checks off / removes an item from a KitchenOwl shopping list using KitchenOwl's real endpoint:
+     * DELETE /api/shoppinglist/{id}/item with JSON body {"item_id": itemId, "removed_at": epochMs}.
+     */
     public void removeItem(int shoppingListId, int itemId) throws IOException {
-        executeAuthorized("DELETE", "/api/shoppinglist/" + shoppingListId + "/item/" + itemId, null);
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("item_id", itemId);
+            payload.put("removed_at", System.currentTimeMillis());
+        } catch (Exception e) {
+            throw new IOException("Artikel-ID ungültig.", e);
+        }
+        executeAuthorized("DELETE", "/api/shoppinglist/" + shoppingListId + "/item", payload.toString());
     }
 
     public List<RecipeDetail> fetchRecipes(int householdId) throws IOException {
@@ -254,9 +273,10 @@ public final class KitchenOwlApiClient {
 
         try {
             if (jsonBody != null) {
-                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-                conn.setDoOutput(true);
                 byte[] bytes = jsonBody.getBytes(StandardCharsets.UTF_8);
+                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                conn.setFixedLengthStreamingMode(bytes.length);
+                conn.setDoOutput(true);
                 OutputStream out = conn.getOutputStream();
                 try {
                     out.write(bytes);
@@ -281,8 +301,71 @@ public final class KitchenOwlApiClient {
                 }
             }
             return new HttpResult(status, body);
+        } catch (ProtocolException protocolEx) {
+            if ("DELETE".equals(method) && jsonBody != null) {
+                return sendRawHttpWithBody(url, method, jsonBody, token);
+            }
+            throw protocolEx;
         } finally {
             conn.disconnect();
+        }
+    }
+
+    /**
+     * Fallback for Android ROMs whose HttpURLConnection rejects request bodies on HTTP DELETE.
+     */
+    private HttpResult sendRawHttpWithBody(URL url, String method, String jsonBody, String token) throws IOException {
+        boolean isHttps = "https".equalsIgnoreCase(url.getProtocol());
+        int port = url.getPort() > 0 ? url.getPort() : (isHttps ? 443 : 80);
+        String host = url.getHost();
+        String hostHeader = url.getPort() > 0 ? (host + ":" + port) : host;
+        String file = url.getFile() != null && !url.getFile().isEmpty() ? url.getFile() : "/";
+        byte[] bodyBytes = jsonBody.getBytes(StandardCharsets.UTF_8);
+
+        Socket socket;
+        if (isHttps) {
+            socket = SSLSocketFactory.getDefault().createSocket();
+            socket.connect(new InetSocketAddress(host, port), CONNECT_TIMEOUT_MS);
+        } else {
+            socket = new Socket();
+            socket.connect(new InetSocketAddress(host, port), CONNECT_TIMEOUT_MS);
+        }
+        socket.setSoTimeout(READ_TIMEOUT_MS);
+        try {
+            StringBuilder headers = new StringBuilder();
+            headers.append(method).append(" ").append(file).append(" HTTP/1.1\r\n");
+            headers.append("Host: ").append(hostHeader).append("\r\n");
+            headers.append("Authorization: Bearer ").append(token).append("\r\n");
+            headers.append("Accept: application/json\r\n");
+            headers.append("Content-Type: application/json; charset=utf-8\r\n");
+            headers.append("Content-Length: ").append(bodyBytes.length).append("\r\n");
+            headers.append("Connection: close\r\n\r\n");
+
+            OutputStream out = socket.getOutputStream();
+            out.write(headers.toString().getBytes(StandardCharsets.UTF_8));
+            out.write(bodyBytes);
+            out.flush();
+
+            BufferedReader reader = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
+            String statusLine = reader.readLine();
+            int status = 500;
+            if (statusLine != null) {
+                String[] parts = statusLine.split(" ");
+                if (parts.length >= 2) {
+                    try {
+                        status = Integer.parseInt(parts[1].trim());
+                    } catch (NumberFormatException ignored) {
+                        status = 500;
+                    }
+                }
+            }
+            return new HttpResult(status, "");
+        } finally {
+            try {
+                socket.close();
+            } catch (IOException ignored) {
+                // Ignore close errors
+            }
         }
     }
 

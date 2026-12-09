@@ -3,7 +3,7 @@
   "apiVersion": 1,
   "id": "kitchenowl-dashboard",
   "name": "KitchenOwl Dashboard",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "minAndroidSdk": 24,
   "minAppVersion": "2026.12.3",
   "entryClass": "de.homelab.kiosksatellite.kitchenowl.KitchenOwlPlugin",

@@ -30,6 +30,7 @@ import me.jxl.kiosk.plugins.PluginHost;
  */
 public final class KitchenOwlPlugin implements KioskPlugin {
 
+    private static final String PLUGIN_ID = "kitchenowl-dashboard";
     private static final String OVERLAY_QUICK_ADD = "ko_quick_add";
     private static final String OVERLAY_RECIPE_DETAIL = "ko_recipe_detail";
     private static final String OVERLAY_RECIPE_SEARCH = "ko_recipe_search";
@@ -137,7 +138,14 @@ public final class KitchenOwlPlugin implements KioskPlugin {
         if ("toggleItem".equals(command)) {
             final Integer itemId = parseFirstIntArg(arguments);
             final ShoppingList activeList = getActiveShoppingList();
-            if (itemId == null || activeList == null) return;
+            if (itemId == null || activeList == null) {
+                host.status("Artikel-ID konnte nicht gelesen werden.", true);
+                return;
+            }
+
+            // Optimistically remove item so the tablet reflects the check-off immediately
+            removeItemOptimistically(activeList.id, itemId.intValue());
+            publishShoppingCard(null);
 
             submitAsync(new Runnable() {
                 @Override
@@ -146,7 +154,8 @@ public final class KitchenOwlPlugin implements KioskPlugin {
                         api.removeItem(activeList.id, itemId.intValue());
                         syncAll();
                     } catch (Exception e) {
-                        host.status("Artikel konnte nicht abgehakt werden: " + e.getMessage(), true);
+                        host.status("Artikel konnte nicht abgehakt werden: " + safeMessage(e), true);
+                        syncAll();
                     }
                 }
             });
@@ -364,7 +373,8 @@ public final class KitchenOwlPlugin implements KioskPlugin {
                 if (itemRows.size() >= MAX_CARD_ITEMS) continue;
 
                 Map<String, Object> row = new HashMap<>();
-                row.put("id", item.id);
+                row.put("id", Integer.toString(item.id));
+                row.put("tapUrl", "ks://plugin/" + PLUGIN_ID + "/toggleItem/" + item.id);
                 row.put("name", item.name);
                 row.put("completed", item.completed);
                 String meta = !item.description.isEmpty()
@@ -399,7 +409,8 @@ public final class KitchenOwlPlugin implements KioskPlugin {
         for (int i = 0; i < list.size() && rows.size() < MAX_CARD_RECIPES; i++) {
             RecipeDetail recipe = list.get(i);
             Map<String, Object> row = new HashMap<>();
-            row.put("id", recipe.id);
+            row.put("id", Integer.toString(recipe.id));
+            row.put("tapUrl", "ks://plugin/" + PLUGIN_ID + "/openRecipe/" + recipe.id);
             row.put("name", recipe.name);
             StringBuilder meta = new StringBuilder();
             meta.append(recipe.category);
@@ -456,16 +467,40 @@ public final class KitchenOwlPlugin implements KioskPlugin {
         return null;
     }
 
+    private void removeItemOptimistically(int listId, int itemId) {
+        List<ShoppingList> current = shoppingLists;
+        List<ShoppingList> updated = new ArrayList<>(current.size());
+        for (ShoppingList list : current) {
+            if (list.id != listId) {
+                updated.add(list);
+            } else {
+                List<ShoppingItem> remaining = new ArrayList<>();
+                for (ShoppingItem item : list.items) {
+                    if (item.id != itemId) {
+                        remaining.add(item);
+                    }
+                }
+                updated.add(new ShoppingList(list.id, list.name, remaining));
+            }
+        }
+        shoppingLists = updated;
+    }
+
     private static Integer parseFirstIntArg(Map<String, Object> arguments) {
         if (arguments == null) return null;
         Object rawArgs = arguments.get("args");
         if (rawArgs instanceof List<?>) {
             List<?> list = (List<?>) rawArgs;
             if (!list.isEmpty() && list.get(0) != null) {
+                String raw = String.valueOf(list.get(0)).trim();
                 try {
-                    return Integer.valueOf(Integer.parseInt(String.valueOf(list.get(0)).trim()));
+                    return Integer.valueOf(Integer.parseInt(raw));
                 } catch (NumberFormatException ignored) {
-                    return null;
+                    try {
+                        return Integer.valueOf((int) Math.round(Double.parseDouble(raw)));
+                    } catch (NumberFormatException ignored2) {
+                        return null;
+                    }
                 }
             }
         }
