@@ -9,6 +9,7 @@ import de.homelab.kiosksatellite.kitchenowl.model.KitchenOwlModels.ShoppingList;
 import de.homelab.kiosksatellite.kitchenowl.ui.QuickAddOverlay;
 import de.homelab.kiosksatellite.kitchenowl.ui.RecipeDetailOverlay;
 import de.homelab.kiosksatellite.kitchenowl.ui.RecipeSearchOverlay;
+import de.homelab.kiosksatellite.kitchenowl.ui.ShoppingListOverlay;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -25,17 +26,18 @@ import me.jxl.kiosk.plugins.PluginHost;
 
 /**
  * Kiosk Satellite SDK 1 entry point for KitchenOwl.
- * Publishes live data for two separate native dashboard cards (shopping_list & recipes)
- * and opens native KsTheme overlays for quick-add, recipe search, and recipe details.
+ * Publishes live data for two separate native dashboard cards (shopping-list & recipes)
+ * and opens native KsTheme overlays for quick-add, full shopping checklist, recipe search, and recipe details.
  */
 public final class KitchenOwlPlugin implements KioskPlugin {
 
     private static final String PLUGIN_ID = "kitchenowl-dashboard";
     private static final String OVERLAY_QUICK_ADD = "ko_quick_add";
+    private static final String OVERLAY_SHOPPING_LIST = "ko_shopping_list";
     private static final String OVERLAY_RECIPE_DETAIL = "ko_recipe_detail";
     private static final String OVERLAY_RECIPE_SEARCH = "ko_recipe_search";
-    private static final int MAX_CARD_ITEMS = 30;
-    private static final int MAX_CARD_RECIPES = 24;
+    private static final int MAX_CARD_ITEMS = 10;
+    private static final int MAX_CARD_RECIPES = 5;
 
     private final KitchenOwlAuthManager auth = new KitchenOwlAuthManager();
     private final KitchenOwlApiClient api = new KitchenOwlApiClient(auth);
@@ -55,6 +57,10 @@ public final class KitchenOwlPlugin implements KioskPlugin {
 
     private volatile List<ShoppingList> shoppingLists = Collections.emptyList();
     private volatile int activeListIndex = 0;
+    private volatile List<Integer> displayedShoppingItemIds = Collections.emptyList();
+    private volatile List<Integer> displayedRecipeIds = Collections.emptyList();
+    private volatile int lastToggleSlot = -1;
+    private volatile long lastToggleAtMs = 0L;
     private volatile List<RecipeDetail> recipes = Collections.emptyList();
 
     /** Required public no-argument constructor for Kiosk Satellite SDK 1. */
@@ -135,6 +141,59 @@ public final class KitchenOwlPlugin implements KioskPlugin {
             return;
         }
 
+        if ("openShoppingList".equals(command)) {
+            final ShoppingList activeList = getActiveShoppingList();
+            if (activeList == null) {
+                host.status("Keine aktive Einkaufsliste gefunden.", true);
+                return;
+            }
+            List<ShoppingItem> visibleItems = getSortedShoppingItems(activeList);
+            OverlaySpec spec = OverlaySpec.at(OverlaySpec.CENTER)
+                .size(640, 580)
+                .inset(24)
+                .closeOnOutsideTouch(true)
+                .closeOnBack(true)
+                .enter(OverlaySpec.SCALE)
+                .exit(OverlaySpec.FADE);
+            host.showOverlay(OVERLAY_SHOPPING_LIST, spec, new ShoppingListOverlay(
+                activeList.name,
+                visibleItems,
+                new ShoppingListOverlay.CheckOffCallback() {
+                    @Override
+                    public void onCheckOff(int itemId) {
+                        checkOffShoppingItem(activeList.id, itemId);
+                    }
+                },
+                new Runnable() {
+                    @Override public void run() { host.hideOverlay(OVERLAY_SHOPPING_LIST); }
+                }
+            ));
+            return;
+        }
+
+        if (command != null && command.startsWith("toggle") && command.length() > 6 && Character.isDigit(command.charAt(6))) {
+            int slot;
+            try {
+                slot = Integer.parseInt(command.substring(6));
+            } catch (NumberFormatException ignored) {
+                return;
+            }
+            long now = System.currentTimeMillis();
+            if (slot == lastToggleSlot && (now - lastToggleAtMs) < 400L) {
+                return;
+            }
+            lastToggleSlot = slot;
+            lastToggleAtMs = now;
+
+            List<Integer> currentIds = displayedShoppingItemIds;
+            final ShoppingList activeList = getActiveShoppingList();
+            if (activeList == null || slot < 0 || slot >= currentIds.size()) {
+                return;
+            }
+            checkOffShoppingItem(activeList.id, currentIds.get(slot).intValue());
+            return;
+        }
+
         if ("toggleItem".equals(command)) {
             final Integer itemId = parseFirstIntArg(arguments);
             final ShoppingList activeList = getActiveShoppingList();
@@ -144,30 +203,7 @@ public final class KitchenOwlPlugin implements KioskPlugin {
                 publishShoppingCard(msg);
                 return;
             }
-
-            // Optimistically remove item so the tablet reflects the check-off immediately
-            removeItemOptimistically(activeList.id, itemId.intValue());
-            publishShoppingCard(null);
-
-            submitAsync(new Runnable() {
-                @Override
-                public void run() {
-                    try {
-                        api.removeItem(activeList.id, itemId.intValue());
-                        host.status("Artikel abgehakt", false);
-                        syncAll();
-                    } catch (Exception e) {
-                        String err = "Abhaken fehlgeschlagen: " + safeMessage(e);
-                        host.status(err, true);
-                        try {
-                            shoppingLists = api.fetchShoppingLists(householdId);
-                        } catch (Exception ignored) {
-                            // Keep last known lists
-                        }
-                        publishShoppingCard(err);
-                    }
-                }
-            });
+            checkOffShoppingItem(activeList.id, itemId.intValue());
             return;
         }
 
@@ -195,6 +231,20 @@ public final class KitchenOwlPlugin implements KioskPlugin {
             return;
         }
 
+        if (command != null && command.startsWith("recipe") && command.length() > 6 && Character.isDigit(command.charAt(6))) {
+            int slot;
+            try {
+                slot = Integer.parseInt(command.substring(6));
+            } catch (NumberFormatException ignored) {
+                return;
+            }
+            List<Integer> currentIds = displayedRecipeIds;
+            if (slot >= 0 && slot < currentIds.size()) {
+                openRecipeById(currentIds.get(slot).intValue());
+            }
+            return;
+        }
+
         if ("openRecipe".equals(command)) {
             Integer recipeId = parseFirstIntArg(arguments);
             if (recipeId != null) {
@@ -203,6 +253,32 @@ public final class KitchenOwlPlugin implements KioskPlugin {
                 openRecipeById(recipes.get(0).id);
             }
         }
+    }
+
+    private void checkOffShoppingItem(final int listId, final int itemId) {
+        // Optimistically remove item so the tablet reflects the check-off immediately
+        removeItemOptimistically(listId, itemId);
+        publishShoppingCard(null);
+
+        submitAsync(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    api.removeItem(listId, itemId);
+                    host.status("Artikel abgehakt", false);
+                    syncAll();
+                } catch (Exception e) {
+                    String err = "Abhaken fehlgeschlagen: " + safeMessage(e);
+                    host.status(err, true);
+                    try {
+                        shoppingLists = api.fetchShoppingLists(householdId);
+                    } catch (Exception ignored) {
+                        // Keep last known lists
+                    }
+                    publishShoppingCard(err);
+                }
+            }
+        });
     }
 
     @Override
@@ -223,6 +299,7 @@ public final class KitchenOwlPlugin implements KioskPlugin {
         if (host != null) {
             try {
                 host.hideOverlay(OVERLAY_QUICK_ADD);
+                host.hideOverlay(OVERLAY_SHOPPING_LIST);
                 host.hideOverlay(OVERLAY_RECIPE_DETAIL);
                 host.hideOverlay(OVERLAY_RECIPE_SEARCH);
                 host.removeCardData("shopping");
@@ -358,32 +435,49 @@ public final class KitchenOwlPlugin implements KioskPlugin {
         }
     }
 
+    private List<ShoppingItem> getSortedShoppingItems(ShoppingList active) {
+        List<ShoppingItem> result = new ArrayList<>();
+        if (active == null) return result;
+        List<ShoppingItem> sorted = new ArrayList<>(active.items);
+        if (groupByCategory) {
+            Collections.sort(sorted, new Comparator<ShoppingItem>() {
+                @Override
+                public int compare(ShoppingItem a, ShoppingItem b) {
+                    if (a.completed != b.completed) return a.completed ? 1 : -1;
+                    int catCmp = a.category.compareToIgnoreCase(b.category);
+                    return catCmp != 0 ? catCmp : a.name.compareToIgnoreCase(b.name);
+                }
+            });
+        }
+        for (ShoppingItem item : sorted) {
+            if (hideCompleted && item.completed) continue;
+            result.add(item);
+        }
+        return result;
+    }
+
     private void publishShoppingCard(String errorMessage) {
         if (host == null) return;
         ShoppingList active = getActiveShoppingList();
 
         List<Map<String, Object>> itemRows = new ArrayList<>();
+        List<Integer> slotIds = new ArrayList<>();
         int openCount = 0;
+        int totalVisible = 0;
         if (active != null) {
-            List<ShoppingItem> sorted = new ArrayList<>(active.items);
-            if (groupByCategory) {
-                Collections.sort(sorted, new Comparator<ShoppingItem>() {
-                    @Override
-                    public int compare(ShoppingItem a, ShoppingItem b) {
-                        if (a.completed != b.completed) return a.completed ? 1 : -1;
-                        int catCmp = a.category.compareToIgnoreCase(b.category);
-                        return catCmp != 0 ? catCmp : a.name.compareToIgnoreCase(b.name);
-                    }
-                });
-            }
-            for (ShoppingItem item : sorted) {
+            for (ShoppingItem item : active.items) {
                 if (!item.completed) openCount++;
-                if (hideCompleted && item.completed) continue;
-                if (itemRows.size() >= MAX_CARD_ITEMS) continue;
+            }
+            List<ShoppingItem> visibleItems = getSortedShoppingItems(active);
+            totalVisible = visibleItems.size();
+            for (ShoppingItem item : visibleItems) {
+                if (itemRows.size() >= MAX_CARD_ITEMS) break;
+                int slotIdx = itemRows.size();
+                slotIds.add(Integer.valueOf(item.id));
 
                 Map<String, Object> row = new HashMap<>();
                 row.put("id", Integer.toString(item.id));
-                row.put("tapUrl", "ks://plugin/" + PLUGIN_ID + "/toggleItem/" + item.id);
+                row.put("tapUrl", "ks://plugin/" + PLUGIN_ID + "/toggle" + slotIdx);
                 row.put("name", item.name);
                 row.put("completed", item.completed);
                 String meta = !item.description.isEmpty()
@@ -393,12 +487,16 @@ public final class KitchenOwlPlugin implements KioskPlugin {
                 itemRows.add(row);
             }
         }
+        displayedShoppingItemIds = slotIds;
 
+        boolean hasMore = totalVisible > itemRows.size();
         Map<String, Object> card = new HashMap<>();
         card.put("listName", active != null ? active.name : "Einkaufsliste");
         card.put("listCount", shoppingLists.size());
         card.put("openCount", openCount);
         card.put("itemCount", itemRows.size());
+        card.put("hasMore", hasMore);
+        card.put("moreLabel", "Alle " + totalVisible + " Artikel öffnen");
         card.put("quickAddEnabled", enableQuickAdd);
         card.put("subtitle", openCount == 1 ? "1 offener Artikel" : (openCount + " offene Artikel"));
         card.put("error", errorMessage != null ? errorMessage : "");
@@ -414,12 +512,16 @@ public final class KitchenOwlPlugin implements KioskPlugin {
     private void publishRecipesCard(String errorMessage) {
         if (host == null) return;
         List<Map<String, Object>> rows = new ArrayList<>();
+        List<Integer> slotIds = new ArrayList<>();
         List<RecipeDetail> list = recipes;
         for (int i = 0; i < list.size() && rows.size() < MAX_CARD_RECIPES; i++) {
             RecipeDetail recipe = list.get(i);
+            int slotIdx = rows.size();
+            slotIds.add(Integer.valueOf(recipe.id));
+
             Map<String, Object> row = new HashMap<>();
             row.put("id", Integer.toString(recipe.id));
-            row.put("tapUrl", "ks://plugin/" + PLUGIN_ID + "/openRecipe/" + recipe.id);
+            row.put("tapUrl", "ks://plugin/" + PLUGIN_ID + "/recipe" + slotIdx);
             row.put("name", recipe.name);
             StringBuilder meta = new StringBuilder();
             meta.append(recipe.category);
@@ -433,9 +535,12 @@ public final class KitchenOwlPlugin implements KioskPlugin {
             row.put("meta", meta.toString());
             rows.add(row);
         }
+        displayedRecipeIds = slotIds;
 
         Map<String, Object> card = new HashMap<>();
         card.put("count", list.size());
+        card.put("hasMore", list.size() > rows.size());
+        card.put("moreLabel", "Alle " + list.size() + " Rezepte durchsuchen");
         card.put("subtitle", list.size() == 1 ? "1 Rezept verfügbar" : (list.size() + " Rezepte verfügbar"));
         card.put("error", errorMessage != null ? errorMessage : "");
         card.put("items", rows);

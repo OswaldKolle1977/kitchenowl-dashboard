@@ -221,6 +221,28 @@
             ]
           }
         }
+      },
+      {
+        "type": "box",
+        "visible": "=data.shopping.hasMore == true",
+        "radius": 12,
+        "padding": [
+          9,
+          12
+        ],
+        "fill": "skin.box",
+        "tap": {
+          "action": "navigate",
+          "navigation_path": "ks://plugin/kitchenowl-dashboard/openShoppingList"
+        },
+        "child": {
+          "type": "text",
+          "text": "=data.shopping.moreLabel ?? \"Alle Artikel öffnen\"",
+          "size": 12,
+          "weight": "semibold",
+          "color": "skin.primary",
+          "align": "center"
+        }
       }
     ]
   }

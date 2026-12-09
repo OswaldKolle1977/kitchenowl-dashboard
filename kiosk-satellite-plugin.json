@@ -3,7 +3,7 @@
   "apiVersion": 1,
   "id": "kitchenowl-dashboard",
   "name": "KitchenOwl Dashboard",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "minAndroidSdk": 24,
   "minAppVersion": "2026.12.3",
   "entryClass": "de.homelab.kiosksatellite.kitchenowl.KitchenOwlPlugin",
@@ -124,24 +124,80 @@
       "title": "KitchenOwl jetzt synchronisieren"
     },
     {
-      "id": "toggleItem",
-      "title": "Einkaufsartikel abhaken oder entfernen"
+      "id": "switchList",
+      "title": "Einkaufsliste wechseln"
     },
     {
       "id": "openQuickAdd",
       "title": "Artikel schnell hinzufügen"
     },
     {
-      "id": "switchList",
-      "title": "Einkaufsliste wechseln"
-    },
-    {
-      "id": "openRecipe",
-      "title": "Rezept im Detail öffnen"
+      "id": "openShoppingList",
+      "title": "Komplette Einkaufsliste öffnen"
     },
     {
       "id": "openRecipeSearch",
       "title": "Rezepte durchsuchen"
+    },
+    {
+      "id": "toggle0",
+      "title": "Einkaufsartikel 1 abhaken"
+    },
+    {
+      "id": "toggle1",
+      "title": "Einkaufsartikel 2 abhaken"
+    },
+    {
+      "id": "toggle2",
+      "title": "Einkaufsartikel 3 abhaken"
+    },
+    {
+      "id": "toggle3",
+      "title": "Einkaufsartikel 4 abhaken"
+    },
+    {
+      "id": "toggle4",
+      "title": "Einkaufsartikel 5 abhaken"
+    },
+    {
+      "id": "toggle5",
+      "title": "Einkaufsartikel 6 abhaken"
+    },
+    {
+      "id": "toggle6",
+      "title": "Einkaufsartikel 7 abhaken"
+    },
+    {
+      "id": "toggle7",
+      "title": "Einkaufsartikel 8 abhaken"
+    },
+    {
+      "id": "toggle8",
+      "title": "Einkaufsartikel 9 abhaken"
+    },
+    {
+      "id": "toggle9",
+      "title": "Einkaufsartikel 10 abhaken"
+    },
+    {
+      "id": "recipe0",
+      "title": "Rezept 1 öffnen"
+    },
+    {
+      "id": "recipe1",
+      "title": "Rezept 2 öffnen"
+    },
+    {
+      "id": "recipe2",
+      "title": "Rezept 3 öffnen"
+    },
+    {
+      "id": "recipe3",
+      "title": "Rezept 4 öffnen"
+    },
+    {
+      "id": "recipe4",
+      "title": "Rezept 5 öffnen"
     }
   ],
   "dashboard": {
