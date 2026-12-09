@@ -139,7 +139,9 @@ public final class KitchenOwlPlugin implements KioskPlugin {
             final Integer itemId = parseFirstIntArg(arguments);
             final ShoppingList activeList = getActiveShoppingList();
             if (itemId == null || activeList == null) {
-                host.status("Artikel-ID konnte nicht gelesen werden.", true);
+                String msg = "Artikel-ID fehlt (args=" + String.valueOf(arguments) + ")";
+                host.status(msg, true);
+                publishShoppingCard(msg);
                 return;
             }
 
@@ -152,10 +154,17 @@ public final class KitchenOwlPlugin implements KioskPlugin {
                 public void run() {
                     try {
                         api.removeItem(activeList.id, itemId.intValue());
+                        host.status("Artikel abgehakt", false);
                         syncAll();
                     } catch (Exception e) {
-                        host.status("Artikel konnte nicht abgehakt werden: " + safeMessage(e), true);
-                        syncAll();
+                        String err = "Abhaken fehlgeschlagen: " + safeMessage(e);
+                        host.status(err, true);
+                        try {
+                            shoppingLists = api.fetchShoppingLists(householdId);
+                        } catch (Exception ignored) {
+                            // Keep last known lists
+                        }
+                        publishShoppingCard(err);
                     }
                 }
             });
@@ -487,24 +496,39 @@ public final class KitchenOwlPlugin implements KioskPlugin {
     }
 
     private static Integer parseFirstIntArg(Map<String, Object> arguments) {
-        if (arguments == null) return null;
+        if (arguments == null || arguments.isEmpty()) return null;
         Object rawArgs = arguments.get("args");
+        Object candidate = null;
         if (rawArgs instanceof List<?>) {
             List<?> list = (List<?>) rawArgs;
-            if (!list.isEmpty() && list.get(0) != null) {
-                String raw = String.valueOf(list.get(0)).trim();
-                try {
-                    return Integer.valueOf(Integer.parseInt(raw));
-                } catch (NumberFormatException ignored) {
-                    try {
-                        return Integer.valueOf((int) Math.round(Double.parseDouble(raw)));
-                    } catch (NumberFormatException ignored2) {
-                        return null;
-                    }
+            if (!list.isEmpty()) candidate = list.get(0);
+        } else if (rawArgs instanceof Object[]) {
+            Object[] arr = (Object[]) rawArgs;
+            if (arr.length > 0) candidate = arr[0];
+        } else if (rawArgs != null) {
+            candidate = rawArgs;
+        } else {
+            for (Object val : arguments.values()) {
+                if (val != null) {
+                    candidate = val;
+                    break;
                 }
             }
         }
-        return null;
+        if (candidate == null) return null;
+        if (candidate instanceof Number) {
+            return Integer.valueOf(((Number) candidate).intValue());
+        }
+        String raw = String.valueOf(candidate).trim();
+        try {
+            return Integer.valueOf(Integer.parseInt(raw));
+        } catch (NumberFormatException ignored) {
+            try {
+                return Integer.valueOf((int) Math.round(Double.parseDouble(raw)));
+            } catch (NumberFormatException ignored2) {
+                return null;
+            }
+        }
     }
 
     private static String getString(Map<String, Object> map, String key, String fallback) {

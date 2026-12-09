@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -102,13 +103,12 @@ public final class KitchenOwlApiClient {
 
     /**
      * Checks off / removes an item from a KitchenOwl shopping list using KitchenOwl's real endpoint:
-     * DELETE /api/shoppinglist/{id}/item with JSON body {"item_id": itemId, "removed_at": epochMs}.
+     * DELETE /api/shoppinglist/{id}/item with JSON body {"item_id": itemId}.
      */
     public void removeItem(int shoppingListId, int itemId) throws IOException {
         JSONObject payload = new JSONObject();
         try {
             payload.put("item_id", itemId);
-            payload.put("removed_at", System.currentTimeMillis());
         } catch (Exception e) {
             throw new IOException("Artikel-ID ungültig.", e);
         }
@@ -252,18 +252,32 @@ public final class KitchenOwlApiClient {
             String freshToken = auth.forceReauthenticate();
             HttpResult retry = performRequest(method, path, jsonBody, freshToken);
             if (retry.status < 200 || retry.status >= 300) {
-                throw new IOException("KitchenOwl API Fehler (" + method + " " + path + " -> HTTP " + retry.status + ")");
+                throw new IOException("KitchenOwl API Fehler (" + method + " " + path + " -> HTTP " + retry.status + formatErrBody(retry.body) + ")");
             }
             return retry.body;
         }
         if (first.status < 200 || first.status >= 300) {
-            throw new IOException("KitchenOwl API Fehler (" + method + " " + path + " -> HTTP " + first.status + ")");
+            throw new IOException("KitchenOwl API Fehler (" + method + " " + path + " -> HTTP " + first.status + formatErrBody(first.body) + ")");
         }
         return first.body;
     }
 
+    private static String formatErrBody(String body) {
+        if (body == null) return "";
+        String trimmed = body.trim();
+        if (trimmed.isEmpty()) return "";
+        if (trimmed.length() > 140) trimmed = trimmed.substring(0, 140) + "...";
+        return ": " + trimmed;
+    }
+
     private HttpResult performRequest(String method, String path, String jsonBody, String token) throws IOException {
         URL url = new URL(auth.getBaseUrl() + path);
+        // Android's HttpURLConnection rejects or strips bodies on HTTP DELETE on many ROMs;
+        // always send DELETE-with-JSON-body directly via SNI-capable HTTP/1.1 socket.
+        if ("DELETE".equals(method) && jsonBody != null) {
+            return sendRawHttpWithBody(url, method, jsonBody, token, 0);
+        }
+
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
         conn.setRequestMethod(method);
         conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
@@ -302,8 +316,8 @@ public final class KitchenOwlApiClient {
             }
             return new HttpResult(status, body);
         } catch (ProtocolException protocolEx) {
-            if ("DELETE".equals(method) && jsonBody != null) {
-                return sendRawHttpWithBody(url, method, jsonBody, token);
+            if (jsonBody != null) {
+                return sendRawHttpWithBody(url, method, jsonBody, token, 0);
             }
             throw protocolEx;
         } finally {
@@ -312,9 +326,10 @@ public final class KitchenOwlApiClient {
     }
 
     /**
-     * Fallback for Android ROMs whose HttpURLConnection rejects request bodies on HTTP DELETE.
+     * SNI-enabled HTTP/1.1 client for HTTP DELETE with JSON body (required by KitchenOwl's
+     * DELETE /api/shoppinglist/{id}/item endpoint, where Android HttpURLConnection fails).
      */
-    private HttpResult sendRawHttpWithBody(URL url, String method, String jsonBody, String token) throws IOException {
+    private HttpResult sendRawHttpWithBody(URL url, String method, String jsonBody, String token, int redirects) throws IOException {
         boolean isHttps = "https".equalsIgnoreCase(url.getProtocol());
         int port = url.getPort() > 0 ? url.getPort() : (isHttps ? 443 : 80);
         String host = url.getHost();
@@ -322,15 +337,21 @@ public final class KitchenOwlApiClient {
         String file = url.getFile() != null && !url.getFile().isEmpty() ? url.getFile() : "/";
         byte[] bodyBytes = jsonBody.getBytes(StandardCharsets.UTF_8);
 
+        Socket plain = new Socket();
+        plain.connect(new InetSocketAddress(host, port), CONNECT_TIMEOUT_MS);
+        plain.setSoTimeout(READ_TIMEOUT_MS);
+
         Socket socket;
         if (isHttps) {
-            socket = SSLSocketFactory.getDefault().createSocket();
-            socket.connect(new InetSocketAddress(host, port), CONNECT_TIMEOUT_MS);
+            SSLSocketFactory factory = (SSLSocketFactory) SSLSocketFactory.getDefault();
+            SSLSocket ssl = (SSLSocket) factory.createSocket(plain, host, port, true);
+            ssl.setSoTimeout(READ_TIMEOUT_MS);
+            ssl.startHandshake();
+            socket = ssl;
         } else {
-            socket = new Socket();
-            socket.connect(new InetSocketAddress(host, port), CONNECT_TIMEOUT_MS);
+            socket = plain;
         }
-        socket.setSoTimeout(READ_TIMEOUT_MS);
+
         try {
             StringBuilder headers = new StringBuilder();
             headers.append(method).append(" ").append(file).append(" HTTP/1.1\r\n");
@@ -359,7 +380,31 @@ public final class KitchenOwlApiClient {
                     }
                 }
             }
-            return new HttpResult(status, "");
+
+            String location = null;
+            String headerLine;
+            while ((headerLine = reader.readLine()) != null && !headerLine.isEmpty()) {
+                int colon = headerLine.indexOf(':');
+                if (colon > 0) {
+                    String hName = headerLine.substring(0, colon).trim();
+                    if ("location".equalsIgnoreCase(hName)) {
+                        location = headerLine.substring(colon + 1).trim();
+                    }
+                }
+            }
+
+            if ((status == 301 || status == 302 || status == 307 || status == 308) && location != null && redirects < 2) {
+                URL nextUrl = new URL(url, location);
+                return sendRawHttpWithBody(nextUrl, method, jsonBody, token, redirects + 1);
+            }
+
+            StringBuilder respBody = new StringBuilder();
+            String bodyLine;
+            while ((bodyLine = reader.readLine()) != null && respBody.length() < 2048) {
+                if (respBody.length() > 0) respBody.append(' ');
+                respBody.append(bodyLine);
+            }
+            return new HttpResult(status, respBody.toString());
         } finally {
             try {
                 socket.close();
