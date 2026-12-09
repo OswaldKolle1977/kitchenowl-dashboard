@@ -1,0 +1,103 @@
+{
+  "apiVersion": 1,
+  "id": "kitchenowl-dashboard",
+  "name": "KitchenOwl Dashboard",
+  "version": "1.0.0",
+  "author": "HomeLab User",
+  "description": "Zwei Native-Dashboard-Karten für selbst gehostete KitchenOwl-Instanzen: Einkaufsliste (Abhaken & Schnell-Eingabe) sowie Rezepte (Suche, Portions-Skalierung, Kochanleitung & Zutaten-Übernahme).",
+  "minAppVersion": "2026.10.40",
+  "entryClass": "de.homelab.kiosksatellite.kitchenowl.KitchenOwlPlugin",
+  "icon": "assets/icon.png",
+  "capabilities": [
+    "overlay",
+    "host.read",
+    "dashboard.cards"
+  ],
+  "cards": [
+    {
+      "id": "kitchenowl-dashboard.shopping_list",
+      "name": "KitchenOwl Einkaufsliste",
+      "description": "Interaktive Einkaufsliste mit Kategorien, Abhaken und Schnell-Eingabe.",
+      "defaultSpan": {
+        "columns": 2,
+        "rows": 3
+      }
+    },
+    {
+      "id": "kitchenowl-dashboard.recipes",
+      "name": "KitchenOwl Rezepte",
+      "description": "Durchsuchbare Rezepte mit Detail-Overlay, Portions-Skalierung und Zutaten-Übernahme.",
+      "defaultSpan": {
+        "columns": 2,
+        "rows": 3
+      }
+    }
+  ],
+  "settings": [
+    {
+      "key": "server_url",
+      "label": "KitchenOwl Server-URL",
+      "type": "string",
+      "defaultValue": "https://kitchenowl.heimnetz.lan",
+      "placeholder": "https://kitchenowl.example.de",
+      "required": true
+    },
+    {
+      "key": "username",
+      "label": "Benutzername",
+      "type": "string",
+      "defaultValue": "",
+      "required": true
+    },
+    {
+      "key": "password",
+      "label": "Passwort",
+      "type": "password",
+      "secret": true,
+      "defaultValue": "",
+      "required": true
+    },
+    {
+      "key": "household_id",
+      "label": "Haushalts-ID",
+      "type": "number",
+      "defaultValue": 1
+    },
+    {
+      "key": "default_list_name",
+      "label": "Standard-Einkaufsliste",
+      "type": "string",
+      "defaultValue": "Wocheneinkauf"
+    },
+    {
+      "key": "sync_interval_seconds",
+      "label": "Synchronisations-Intervall (Sekunden)",
+      "type": "number",
+      "defaultValue": 60
+    },
+    {
+      "key": "token_refresh_buffer_seconds",
+      "label": "JWT-Refresh-Puffer vor Ablauf (Sekunden)",
+      "type": "number",
+      "defaultValue": 120
+    },
+    {
+      "key": "hide_completed",
+      "label": "Abgehakte Artikel ausblenden",
+      "type": "boolean",
+      "defaultValue": false
+    },
+    {
+      "key": "group_by_category",
+      "label": "Artikel nach Kategorien gruppieren",
+      "type": "boolean",
+      "defaultValue": true
+    },
+    {
+      "key": "enable_portion_scaler",
+      "label": "Portions-Skalierung in Rezepten aktivieren",
+      "type": "boolean",
+      "defaultValue": true
+    }
+  ]
+}

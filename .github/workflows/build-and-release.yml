@@ -1,0 +1,80 @@
+name: Build & Release Kiosk Satellite Plugin
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-package:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Repository auschecken
+        uses: actions/checkout@v4
+
+      - name: JDK 17 einrichten
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Gradle einrichten
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+
+      - name: Kiosk Satellite SDK 1 automatisch laden & als compileOnly-JAR bauen
+        run: |
+          set -euo pipefail
+          mkdir -p libs .sdk-build/classes
+          git clone --depth 1 https://github.com/jxlarrea/kiosk-satellite-plugins.git .sdk-build/repo
+          ANDROID_JAR=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/platforms" -name "android.jar" | sort -V | tail -n 1)
+          if [ -d ".sdk-build/repo/sdk" ]; then
+            SDK_SOURCES=$(find .sdk-build/repo/sdk -name "*.java")
+            if [ -n "$SDK_SOURCES" ]; then
+              javac -source 17 -target 17 -cp "$ANDROID_JAR" -d .sdk-build/classes $SDK_SOURCES
+              jar cf libs/kiosk-satellite-sdk-1.jar -C .sdk-build/classes .
+            fi
+          fi
+          rm -rf .sdk-build
+
+      - name: Version aus Git-Tag oder Commit bestimmen
+        id: version
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "value=${GITHUB_REF#refs/tags/v}" >> "$GITHUB_OUTPUT"
+          else
+            SHORT_SHA=$(git rev-parse --short HEAD)
+            echo "value=1.0.0-dev.${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Plugin kompilieren & ZIP + SHA-256 erzeugen
+        run: gradle packagePlugin -PpluginVersion="${{ steps.version.outputs.value }}" --no-daemon
+
+      - name: Kompiliertes Plugin-ZIP als Build-Artefakt speichern (nach jeder Änderung)
+        uses: actions/upload-artifact@v4
+        with:
+          name: kitchenowl-dashboard-${{ steps.version.outputs.value }}
+          path: |
+            build/distributions/*.zip
+            build/distributions/*.sha256
+            build/libs/plugin.jar
+            kiosk-satellite-plugin.json
+          retention-days: 30
+
+      - name: GitHub Release veröffentlichen (bei v*-Tags für Kiosk Satellite Plugin Manager)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            kiosk-satellite-plugin.json
+            build/distributions/*.zip
+            build/distributions/*.sha256
