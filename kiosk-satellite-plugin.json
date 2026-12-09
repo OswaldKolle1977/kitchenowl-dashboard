@@ -1,103 +1,174 @@
 {
+  "schemaVersion": 1,
   "apiVersion": 1,
   "id": "kitchenowl-dashboard",
   "name": "KitchenOwl Dashboard",
   "version": "1.0.0",
-  "author": "HomeLab User",
-  "description": "Zwei Native-Dashboard-Karten für selbst gehostete KitchenOwl-Instanzen: Einkaufsliste (Abhaken & Schnell-Eingabe) sowie Rezepte (Suche, Portions-Skalierung, Kochanleitung & Zutaten-Übernahme).",
+  "minAndroidSdk": 24,
   "minAppVersion": "2026.10.40",
   "entryClass": "de.homelab.kiosksatellite.kitchenowl.KitchenOwlPlugin",
-  "icon": "assets/icon.png",
+  "description": "Zwei native Kiosk-Satellite-Dashboard-Karten für selbst gehostete KitchenOwl-Instanzen: interaktive Einkaufsliste (Abhaken, Listenwechsel & Schnelleingabe) sowie Rezeptkarte (Suche, Detailansicht, Portionsskalierung & Zutaten-Übernahme).",
+  "author": "HomeLab User",
+  "license": "MIT",
+  "icon": "icon.png",
   "capabilities": [
-    "overlay",
-    "host.read",
-    "dashboard.cards"
-  ],
-  "cards": [
-    {
-      "id": "kitchenowl-dashboard.shopping_list",
-      "name": "KitchenOwl Einkaufsliste",
-      "description": "Interaktive Einkaufsliste mit Kategorien, Abhaken und Schnell-Eingabe.",
-      "defaultSpan": {
-        "columns": 2,
-        "rows": 3
-      }
-    },
-    {
-      "id": "kitchenowl-dashboard.recipes",
-      "name": "KitchenOwl Rezepte",
-      "description": "Durchsuchbare Rezepte mit Detail-Overlay, Portions-Skalierung und Zutaten-Übernahme.",
-      "defaultSpan": {
-        "columns": 2,
-        "rows": 3
-      }
-    }
+    "dashboard.card",
+    "overlay"
   ],
   "settings": [
     {
-      "key": "server_url",
-      "label": "KitchenOwl Server-URL",
+      "key": "serverUrl",
+      "title": "KitchenOwl Server-URL",
       "type": "string",
-      "defaultValue": "https://kitchenowl.heimnetz.lan",
-      "placeholder": "https://kitchenowl.example.de",
-      "required": true
+      "default": "https://kitchenowl.heimnetz.lan",
+      "group": "Verbindung",
+      "description": "Basis-URL deiner selbst gehosteten KitchenOwl-Instanz (z. B. https://kitchenowl.heimnetz.lan)."
     },
     {
       "key": "username",
-      "label": "Benutzername",
+      "title": "Benutzername",
       "type": "string",
-      "defaultValue": "",
-      "required": true
+      "default": "",
+      "group": "Verbindung",
+      "description": "KitchenOwl-Benutzername für POST /api/auth."
     },
     {
       "key": "password",
-      "label": "Passwort",
-      "type": "password",
-      "secret": true,
-      "defaultValue": "",
-      "required": true
+      "title": "Passwort",
+      "type": "secret",
+      "default": "",
+      "group": "Verbindung",
+      "description": "Wird sicher gespeichert und für Login sowie automatische Token-Erneuerung genutzt."
     },
     {
-      "key": "household_id",
-      "label": "Haushalts-ID",
+      "key": "householdId",
+      "title": "Haushalts-ID",
       "type": "number",
-      "defaultValue": 1
+      "default": 1,
+      "min": 1,
+      "max": 999999,
+      "step": 1,
+      "group": "Verbindung",
+      "description": "Numerische ID deines KitchenOwl-Haushalts (Standard: 1)."
     },
     {
-      "key": "default_list_name",
-      "label": "Standard-Einkaufsliste",
+      "key": "defaultShoppingList",
+      "title": "Standard-Einkaufsliste",
       "type": "string",
-      "defaultValue": "Wocheneinkauf"
+      "default": "Wocheneinkauf",
+      "group": "Synchronisation",
+      "description": "Bevorzugter Listenname (falls leer oder unbekannt, wird die erste Liste gewählt)."
     },
     {
-      "key": "sync_interval_seconds",
-      "label": "Synchronisations-Intervall (Sekunden)",
+      "key": "syncIntervalSeconds",
+      "title": "Auto-Sync-Intervall (Sekunden)",
       "type": "number",
-      "defaultValue": 60
+      "default": 60,
+      "min": 15,
+      "max": 900,
+      "step": 15,
+      "unit": "s",
+      "group": "Synchronisation"
     },
     {
-      "key": "token_refresh_buffer_seconds",
-      "label": "JWT-Refresh-Puffer vor Ablauf (Sekunden)",
+      "key": "tokenRefreshBufferSeconds",
+      "title": "JWT Refresh-Puffer (Sekunden)",
       "type": "number",
-      "defaultValue": 120
+      "default": 120,
+      "min": 30,
+      "max": 600,
+      "step": 30,
+      "unit": "s",
+      "group": "Synchronisation"
     },
     {
-      "key": "hide_completed",
-      "label": "Abgehakte Artikel ausblenden",
+      "key": "hideCompleted",
+      "title": "Abgehakte Artikel ausblenden",
       "type": "boolean",
-      "defaultValue": false
+      "default": false,
+      "group": "Darstellung & Aktionen"
     },
     {
-      "key": "group_by_category",
-      "label": "Artikel nach Kategorien gruppieren",
+      "key": "groupByCategory",
+      "title": "Nach Kategorien sortieren",
       "type": "boolean",
-      "defaultValue": true
+      "default": true,
+      "group": "Darstellung & Aktionen"
     },
     {
-      "key": "enable_portion_scaler",
-      "label": "Portions-Skalierung in Rezepten aktivieren",
+      "key": "enableQuickAdd",
+      "title": "Schnelleingabe auf dem Tablet aktivieren",
       "type": "boolean",
-      "defaultValue": true
+      "default": true,
+      "group": "Darstellung & Aktionen"
+    },
+    {
+      "key": "enablePortionScaler",
+      "title": "Portionsskalierung in Rezepten aktivieren",
+      "type": "boolean",
+      "default": true,
+      "group": "Darstellung & Aktionen"
+    },
+    {
+      "key": "enableAddIngredientsToList",
+      "title": "Zutaten direkt auf Einkaufsliste setzen",
+      "type": "boolean",
+      "default": true,
+      "group": "Darstellung & Aktionen"
     }
-  ]
+  ],
+  "commands": [
+    {
+      "id": "syncNow",
+      "title": "KitchenOwl jetzt synchronisieren"
+    },
+    {
+      "id": "toggleItem",
+      "title": "Einkaufsartikel abhaken oder entfernen"
+    },
+    {
+      "id": "openQuickAdd",
+      "title": "Artikel schnell hinzufügen"
+    },
+    {
+      "id": "switchList",
+      "title": "Einkaufsliste wechseln"
+    },
+    {
+      "id": "openRecipe",
+      "title": "Rezept im Detail öffnen"
+    },
+    {
+      "id": "openRecipeSearch",
+      "title": "Rezepte durchsuchen"
+    }
+  ],
+  "dashboard": {
+    "cards": [
+      {
+        "key": "shopping_list",
+        "name": "KitchenOwl Einkaufsliste",
+        "description": "Offene Artikel direkt auf dem Kiosk-Tablet abhaken, Listen wechseln und neue Artikel per Schnelleingabe erfassen.",
+        "icon": "mdi:cart-outline",
+        "group": "information",
+        "template": "cards/shopping-list.json",
+        "size": {
+          "columns": 6,
+          "rows": "auto"
+        }
+      },
+      {
+        "key": "recipes",
+        "name": "KitchenOwl Rezepte",
+        "description": "Rezepte suchen, Zubereitung im Detail lesen, Portionen skalieren und Zutaten direkt auf die Einkaufsliste setzen.",
+        "icon": "mdi:silverware-fork-knife",
+        "group": "information",
+        "template": "cards/recipes.json",
+        "size": {
+          "columns": 6,
+          "rows": "auto"
+        }
+      }
+    ]
+  }
 }

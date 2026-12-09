@@ -1,0 +1,211 @@
+{
+  "type": "column",
+  "fill": true,
+  "gap": 10,
+  "children": [
+    {
+      "type": "row",
+      "fill": true,
+      "align": "center",
+      "gap": 8,
+      "children": [
+        {
+          "type": "icon",
+          "icon": "mdi:cart-outline",
+          "size": 22,
+          "color": "skin.primary"
+        },
+        {
+          "type": "column",
+          "flex": 1,
+          "align": "start",
+          "gap": 2,
+          "children": [
+            {
+              "type": "text",
+              "text": "=data.shopping.listName ?? 'Einkaufsliste'",
+              "size": 16,
+              "weight": "semibold",
+              "color": "skin.text",
+              "max_lines": 1
+            },
+            {
+              "type": "text",
+              "text": "=data.shopping.subtitle ?? 'Warte auf Synchronisation'",
+              "size": 12,
+              "color": "skin.muted",
+              "max_lines": 1
+            }
+          ]
+        },
+        {
+          "type": "box",
+          "visible": "=(data.shopping.listCount ?? 0) > 1",
+          "radius": 10,
+          "padding": [
+            6,
+            10
+          ],
+          "fill": "skin.box",
+          "tap": {
+            "action": "navigate",
+            "navigation_path": "ks://plugin/kitchenowl-dashboard/switchList"
+          },
+          "child": {
+            "type": "icon",
+            "icon": "mdi:swap-horizontal",
+            "size": 18,
+            "color": "skin.text"
+          }
+        },
+        {
+          "type": "box",
+          "visible": "=data.shopping.quickAddEnabled ?? true",
+          "radius": 10,
+          "padding": [
+            6,
+            10
+          ],
+          "fill": "skin.primary",
+          "tap": {
+            "action": "navigate",
+            "navigation_path": "ks://plugin/kitchenowl-dashboard/openQuickAdd"
+          },
+          "child": {
+            "type": "row",
+            "gap": 4,
+            "align": "center",
+            "children": [
+              {
+                "type": "icon",
+                "icon": "mdi:plus",
+                "size": 16,
+                "color": "#ffffff"
+              },
+              {
+                "type": "text",
+                "text": "Neu",
+                "size": 12,
+                "weight": "semibold",
+                "color": "#ffffff"
+              }
+            ]
+          }
+        },
+        {
+          "type": "box",
+          "radius": 10,
+          "padding": [
+            6,
+            8
+          ],
+          "fill": "skin.box",
+          "tap": {
+            "action": "navigate",
+            "navigation_path": "ks://plugin/kitchenowl-dashboard/syncNow"
+          },
+          "child": {
+            "type": "icon",
+            "icon": "mdi:refresh",
+            "size": 18,
+            "color": "skin.muted"
+          }
+        }
+      ]
+    },
+    {
+      "type": "box",
+      "visible": "=(data.shopping.error ?? \"\") != \"\"",
+      "radius": 12,
+      "padding": [
+        10,
+        12
+      ],
+      "fill": "#ef444424",
+      "border": "#ef444466",
+      "border_width": 1,
+      "child": {
+        "type": "text",
+        "text": "=data.shopping.error",
+        "size": 12,
+        "color": "#fca5a5",
+        "max_lines": 3
+      }
+    },
+    {
+      "type": "box",
+      "visible": "=(data.shopping.error ?? \"\") == \"\" && len(data.shopping.items ?? []) == 0",
+      "radius": 12,
+      "padding": [
+        16,
+        12
+      ],
+      "fill": "skin.box",
+      "child": {
+        "type": "text",
+        "text": "Keine offenen Artikel auf dieser Liste.",
+        "size": 13,
+        "color": "skin.muted",
+        "align": "center"
+      }
+    },
+    {
+      "type": "repeat",
+      "items": "=data.shopping.items ?? []",
+      "as": "item",
+      "direction": "column",
+      "gap": 6,
+      "template": {
+        "type": "box",
+        "radius": 12,
+        "padding": [
+          10,
+          12
+        ],
+        "fill": "skin.box",
+        "tap": {
+          "action": "navigate",
+          "navigation_path": "='ks://plugin/kitchenowl-dashboard/toggleItem/' + item.id"
+        },
+        "child": {
+          "type": "row",
+          "fill": true,
+          "align": "center",
+          "gap": 10,
+          "children": [
+            {
+              "type": "icon",
+              "icon": "=item.completed ? 'mdi:check-circle' : 'mdi:circle-outline'",
+              "size": 20,
+              "color": "=item.completed ? '#10b981' : skin.primary"
+            },
+            {
+              "type": "column",
+              "flex": 1,
+              "align": "start",
+              "gap": 2,
+              "children": [
+                {
+                  "type": "text",
+                  "text": "=item.name",
+                  "size": 14,
+                  "weight": "medium",
+                  "color": "=item.completed ? skin.muted : skin.text",
+                  "max_lines": 1
+                },
+                {
+                  "type": "text",
+                  "visible": "=(item.meta ?? \"\") != \"\"",
+                  "text": "=item.meta",
+                  "size": 11,
+                  "color": "skin.muted",
+                  "max_lines": 1
+                }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

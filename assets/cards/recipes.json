@@ -1,0 +1,195 @@
+{
+  "type": "column",
+  "fill": true,
+  "gap": 10,
+  "children": [
+    {
+      "type": "row",
+      "fill": true,
+      "align": "center",
+      "gap": 8,
+      "children": [
+        {
+          "type": "icon",
+          "icon": "mdi:silverware-fork-knife",
+          "size": 22,
+          "color": "skin.primary"
+        },
+        {
+          "type": "column",
+          "flex": 1,
+          "align": "start",
+          "gap": 2,
+          "children": [
+            {
+              "type": "text",
+              "text": "Rezepte",
+              "size": 16,
+              "weight": "semibold",
+              "color": "skin.text",
+              "max_lines": 1
+            },
+            {
+              "type": "text",
+              "text": "=data.recipes.subtitle ?? 'KitchenOwl Rezeptbuch'",
+              "size": 12,
+              "color": "skin.muted",
+              "max_lines": 1
+            }
+          ]
+        },
+        {
+          "type": "box",
+          "radius": 10,
+          "padding": [
+            6,
+            10
+          ],
+          "fill": "skin.box",
+          "tap": {
+            "action": "navigate",
+            "navigation_path": "ks://plugin/kitchenowl-dashboard/openRecipeSearch"
+          },
+          "child": {
+            "type": "row",
+            "gap": 4,
+            "align": "center",
+            "children": [
+              {
+                "type": "icon",
+                "icon": "mdi:magnify",
+                "size": 16,
+                "color": "skin.text"
+              },
+              {
+                "type": "text",
+                "text": "Suchen",
+                "size": 12,
+                "weight": "medium",
+                "color": "skin.text"
+              }
+            ]
+          }
+        },
+        {
+          "type": "box",
+          "radius": 10,
+          "padding": [
+            6,
+            8
+          ],
+          "fill": "skin.box",
+          "tap": {
+            "action": "navigate",
+            "navigation_path": "ks://plugin/kitchenowl-dashboard/syncNow"
+          },
+          "child": {
+            "type": "icon",
+            "icon": "mdi:refresh",
+            "size": 18,
+            "color": "skin.muted"
+          }
+        }
+      ]
+    },
+    {
+      "type": "box",
+      "visible": "=(data.recipes.error ?? \"\") != \"\"",
+      "radius": 12,
+      "padding": [
+        10,
+        12
+      ],
+      "fill": "#ef444424",
+      "border": "#ef444466",
+      "border_width": 1,
+      "child": {
+        "type": "text",
+        "text": "=data.recipes.error",
+        "size": 12,
+        "color": "#fca5a5",
+        "max_lines": 3
+      }
+    },
+    {
+      "type": "box",
+      "visible": "=(data.recipes.error ?? \"\") == \"\" && len(data.recipes.items ?? []) == 0",
+      "radius": 12,
+      "padding": [
+        16,
+        12
+      ],
+      "fill": "skin.box",
+      "child": {
+        "type": "text",
+        "text": "Noch keine Rezepte in diesem KitchenOwl-Haushalt gefunden.",
+        "size": 13,
+        "color": "skin.muted",
+        "align": "center"
+      }
+    },
+    {
+      "type": "repeat",
+      "items": "=data.recipes.items ?? []",
+      "as": "recipe",
+      "direction": "column",
+      "gap": 8,
+      "template": {
+        "type": "box",
+        "radius": 12,
+        "padding": [
+          11,
+          12
+        ],
+        "fill": "skin.box",
+        "tap": {
+          "action": "navigate",
+          "navigation_path": "='ks://plugin/kitchenowl-dashboard/openRecipe/' + recipe.id"
+        },
+        "child": {
+          "type": "row",
+          "fill": true,
+          "align": "center",
+          "gap": 10,
+          "children": [
+            {
+              "type": "icon",
+              "icon": "mdi:book-open-variant",
+              "size": 20,
+              "color": "skin.primary"
+            },
+            {
+              "type": "column",
+              "flex": 1,
+              "align": "start",
+              "gap": 2,
+              "children": [
+                {
+                  "type": "text",
+                  "text": "=recipe.name",
+                  "size": 14,
+                  "weight": "semibold",
+                  "color": "skin.text",
+                  "max_lines": 1
+                },
+                {
+                  "type": "text",
+                  "text": "=recipe.meta",
+                  "size": 11,
+                  "color": "skin.muted",
+                  "max_lines": 1
+                }
+              ]
+            },
+            {
+              "type": "icon",
+              "icon": "mdi:chevron-right",
+              "size": 18,
+              "color": "skin.muted"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

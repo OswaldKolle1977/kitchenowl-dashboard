@@ -14,67 +14,57 @@ permissions:
   contents: write
 
 jobs:
-  build-and-package:
-    runs-on: ubuntu-latest
+  build:
+    runs-on: ubuntu-24.04
     steps:
-      - name: Repository auschecken
+      - name: Checkout plugin repository
         uses: actions/checkout@v4
 
-      - name: JDK 17 einrichten
+      - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "21"
 
-      - name: Gradle einrichten
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.10.2"
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
 
-      - name: Kiosk Satellite SDK 1 automatisch laden & als compileOnly-JAR bauen
+      - name: Install Android platform 35 & DEX build-tools
+        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+
+      - name: Fetch official Kiosk Satellite SDK 1 & build tool
+        run: git clone --depth 1 https://github.com/jxlarrea/kiosk-satellite-plugins.git .ks-sdk
+
+      - name: Resolve package version
+        id: meta
         run: |
-          set -euo pipefail
-          mkdir -p libs .sdk-build/classes
-          git clone --depth 1 https://github.com/jxlarrea/kiosk-satellite-plugins.git .sdk-build/repo
-          ANDROID_JAR=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/platforms" -name "android.jar" | sort -V | tail -n 1)
-          if [ -d ".sdk-build/repo/sdk" ]; then
-            SDK_SOURCES=$(find .sdk-build/repo/sdk -name "*.java")
-            if [ -n "$SDK_SOURCES" ]; then
-              javac -source 17 -target 17 -cp "$ANDROID_JAR" -d .sdk-build/classes $SDK_SOURCES
-              jar cf libs/kiosk-satellite-sdk-1.jar -C .sdk-build/classes .
-            fi
-          fi
-          rm -rf .sdk-build
-
-      - name: Version aus Git-Tag oder Commit bestimmen
-        id: version
-        run: |
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            echo "value=${GITHUB_REF#refs/tags/v}" >> "$GITHUB_OUTPUT"
+          BASE_VERSION=$(python3 -c "import json; print(json.load(open('kiosk-satellite-plugin.json'))['version'])")
+          if [[ "${GITHUB_REF_TYPE}" == "tag" && "${GITHUB_REF_NAME}" == v* ]]; then
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+            echo "is_release=true" >> "$GITHUB_OUTPUT"
           else
             SHORT_SHA=$(git rev-parse --short HEAD)
-            echo "value=1.0.0-dev.${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+            echo "version=${BASE_VERSION}-dev.${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+            echo "is_release=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Plugin kompilieren & ZIP + SHA-256 erzeugen
-        run: gradle packagePlugin -PpluginVersion="${{ steps.version.outputs.value }}" --no-daemon
+      - name: Compile Java 8 + Android DEX (plugin.jar) & build Kiosk Satellite ZIP
+        run: python3 .ks-sdk/tools/build.py . --android-platform 35 --version "${{ steps.meta.outputs.version }}"
 
-      - name: Kompiliertes Plugin-ZIP als Build-Artefakt speichern (nach jeder Änderung)
+      - name: Upload compiled plugin artifacts (every push)
         uses: actions/upload-artifact@v4
         with:
-          name: kitchenowl-dashboard-${{ steps.version.outputs.value }}
+          name: kitchenowl-dashboard-${{ steps.meta.outputs.version }}
           path: |
-            build/distributions/*.zip
-            build/distributions/*.sha256
-            build/libs/plugin.jar
-            kiosk-satellite-plugin.json
-          retention-days: 30
+            dist/*.zip
+            dist/*.zip.sha256
+            dist/kiosk-satellite-plugin.json
 
-      - name: GitHub Release veröffentlichen (bei v*-Tags für Kiosk Satellite Plugin Manager)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publish GitHub Release on version tags
+        if: steps.meta.outputs.is_release == 'true'
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            kiosk-satellite-plugin.json
-            build/distributions/*.zip
-            build/distributions/*.sha256
+            dist/*.zip
+            dist/*.zip.sha256
+            dist/kiosk-satellite-plugin.json

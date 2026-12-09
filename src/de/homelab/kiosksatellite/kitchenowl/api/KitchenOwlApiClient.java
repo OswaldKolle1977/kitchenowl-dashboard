@@ -1,0 +1,298 @@
+// SPDX-License-Identifier: MIT
+package de.homelab.kiosksatellite.kitchenowl.api;
+
+import de.homelab.kiosksatellite.kitchenowl.model.KitchenOwlModels.RecipeDetail;
+import de.homelab.kiosksatellite.kitchenowl.model.KitchenOwlModels.RecipeIngredient;
+import de.homelab.kiosksatellite.kitchenowl.model.KitchenOwlModels.ShoppingItem;
+import de.homelab.kiosksatellite.kitchenowl.model.KitchenOwlModels.ShoppingList;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/**
+ * Pure Java 8 REST client for KitchenOwl shopping lists and recipes with automatic 401 token retry.
+ */
+public final class KitchenOwlApiClient {
+
+    private static final int CONNECT_TIMEOUT_MS = 10000;
+    private static final int READ_TIMEOUT_MS = 15000;
+    private static final Pattern AMOUNT_PATTERN = Pattern.compile("^([0-9]+(?:[.,][0-9]+)?)\\s*(.*)$");
+
+    private final KitchenOwlAuthManager auth;
+
+    public KitchenOwlApiClient(KitchenOwlAuthManager auth) {
+        this.auth = auth;
+    }
+
+    public List<ShoppingList> fetchShoppingLists(int householdId) throws IOException {
+        String body = executeAuthorized("GET", "/api/household/" + householdId + "/shoppinglist", null);
+        List<ShoppingList> lists = new ArrayList<>();
+        try {
+            JSONArray array = new JSONArray(body);
+            for (int i = 0; i < array.length(); i++) {
+                JSONObject obj = array.optJSONObject(i);
+                if (obj == null) continue;
+                int listId = obj.optInt("id", -1);
+                if (listId < 0) continue;
+                String name = safeString(obj, "name", "Einkaufsliste");
+                List<ShoppingItem> items = fetchItemsForList(listId, obj.optJSONArray("items"));
+                lists.add(new ShoppingList(listId, name, items));
+            }
+        } catch (Exception e) {
+            throw new IOException("Einkaufslisten konnten nicht gelesen werden.", e);
+        }
+        return lists;
+    }
+
+    private List<ShoppingItem> fetchItemsForList(int shoppingListId, JSONArray fallbackItems) {
+        JSONArray itemsArray = null;
+        try {
+            String body = executeAuthorized("GET", "/api/shoppinglist/" + shoppingListId + "/items", null);
+            itemsArray = new JSONArray(body);
+        } catch (Exception ignored) {
+            itemsArray = fallbackItems;
+        }
+        List<ShoppingItem> items = new ArrayList<>();
+        if (itemsArray == null) return items;
+
+        for (int i = 0; i < itemsArray.length(); i++) {
+            JSONObject obj = itemsArray.optJSONObject(i);
+            if (obj == null) continue;
+            int id = obj.optInt("id", i + 1);
+            String name = safeString(obj, "name", "");
+            if (name.isEmpty()) continue;
+            String description = safeString(obj, "description", "");
+            String category = extractCategory(obj);
+            boolean completed = obj.optBoolean("done", false);
+            items.add(new ShoppingItem(id, name, description, category, completed));
+        }
+        return items;
+    }
+
+    public void addItemByName(int shoppingListId, String name, String description) throws IOException {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("name", name.trim());
+            if (description != null && !description.trim().isEmpty()) {
+                payload.put("description", description.trim());
+            }
+        } catch (Exception e) {
+            throw new IOException("Artikel-Daten ungültig.", e);
+        }
+        executeAuthorized("POST", "/api/shoppinglist/" + shoppingListId + "/add-item-by-name", payload.toString());
+    }
+
+    public void removeItem(int shoppingListId, int itemId) throws IOException {
+        executeAuthorized("DELETE", "/api/shoppinglist/" + shoppingListId + "/item/" + itemId, null);
+    }
+
+    public List<RecipeDetail> fetchRecipes(int householdId) throws IOException {
+        String body = executeAuthorized("GET", "/api/household/" + householdId + "/recipe", null);
+        List<RecipeDetail> recipes = new ArrayList<>();
+        try {
+            JSONArray array;
+            String trimmed = body.trim();
+            if (trimmed.startsWith("[")) {
+                array = new JSONArray(trimmed);
+            } else {
+                JSONObject wrapper = new JSONObject(trimmed);
+                array = wrapper.optJSONArray("recipes");
+                if (array == null) array = wrapper.optJSONArray("items");
+                if (array == null) array = new JSONArray();
+            }
+            for (int i = 0; i < array.length(); i++) {
+                JSONObject obj = array.optJSONObject(i);
+                if (obj == null) continue;
+                recipes.add(parseRecipe(obj));
+            }
+        } catch (Exception e) {
+            throw new IOException("Rezepte konnten nicht gelesen werden.", e);
+        }
+        return recipes;
+    }
+
+    public RecipeDetail fetchRecipeDetail(int recipeId) throws IOException {
+        String body = executeAuthorized("GET", "/api/recipe/" + recipeId, null);
+        try {
+            return parseRecipe(new JSONObject(body));
+        } catch (Exception e) {
+            throw new IOException("Rezeptdetails konnten nicht gelesen werden.", e);
+        }
+    }
+
+    private RecipeDetail parseRecipe(JSONObject obj) {
+        int id = obj.optInt("id", 0);
+        String name = safeString(obj, "name", "Rezept");
+        String description = safeString(obj, "description", "");
+        int prep = obj.optInt("prep_time", 0);
+        int cook = obj.optInt("cook_time", 0);
+        int yields = Math.max(1, obj.optInt("yields", 2));
+
+        String category = "Rezept";
+        JSONArray tags = obj.optJSONArray("tags");
+        if (tags != null && tags.length() > 0) {
+            JSONObject firstTag = tags.optJSONObject(0);
+            if (firstTag != null) {
+                String tagName = safeString(firstTag, "name", "");
+                if (!tagName.isEmpty()) category = tagName;
+            } else {
+                String rawTag = tags.optString(0, "");
+                if (!rawTag.isEmpty() && !"null".equals(rawTag)) category = rawTag;
+            }
+        }
+
+        List<RecipeIngredient> ingredients = new ArrayList<>();
+        JSONArray itemsArr = obj.optJSONArray("items");
+        if (itemsArr != null) {
+            for (int i = 0; i < itemsArr.length(); i++) {
+                JSONObject itemObj = itemsArr.optJSONObject(i);
+                if (itemObj == null) continue;
+                String ingName = safeString(itemObj, "name", "");
+                if (ingName.isEmpty()) continue;
+                String ingDesc = safeString(itemObj, "description", "");
+                ingredients.add(parseIngredient(ingName, ingDesc));
+            }
+        }
+
+        List<String> steps = parseSteps(description);
+        return new RecipeDetail(id, name, description, category, prep, cook, yields, ingredients, steps);
+    }
+
+    private static RecipeIngredient parseIngredient(String name, String description) {
+        String trimmed = description != null ? description.trim() : "";
+        if (trimmed.isEmpty()) {
+            return new RecipeIngredient(name, "", null, "");
+        }
+        Matcher matcher = AMOUNT_PATTERN.matcher(trimmed);
+        if (matcher.matches()) {
+            try {
+                double amount = Double.parseDouble(matcher.group(1).replace(',', '.'));
+                String unit = matcher.group(2) != null ? matcher.group(2).trim() : "";
+                return new RecipeIngredient(name, trimmed, Double.valueOf(amount), unit);
+            } catch (NumberFormatException ignored) {
+                // Keep unparsed text description
+            }
+        }
+        return new RecipeIngredient(name, trimmed, null, "");
+    }
+
+    private static List<String> parseSteps(String markdown) {
+        List<String> steps = new ArrayList<>();
+        if (markdown == null || markdown.trim().isEmpty()) {
+            return steps;
+        }
+        String[] lines = markdown.split("\r?\n");
+        for (String raw : lines) {
+            String line = raw.trim();
+            if (line.isEmpty()) continue;
+            // Strip leading markdown bullet or numbering
+            line = line.replaceFirst("^(?:[-*+]|\\d+[.)])\\s+", "").trim();
+            if (line.startsWith("#")) {
+                line = line.replaceFirst("^#+\\s*", "").trim();
+            }
+            if (!line.isEmpty()) {
+                steps.add(line);
+            }
+        }
+        return steps;
+    }
+
+    private static String extractCategory(JSONObject obj) {
+        Object cat = obj.opt("category");
+        if (cat instanceof JSONObject) {
+            String name = safeString((JSONObject) cat, "name", "");
+            if (!name.isEmpty()) return name;
+        } else if (cat instanceof String) {
+            String str = ((String) cat).trim();
+            if (!str.isEmpty() && !"null".equals(str)) return str;
+        }
+        return "Sonstiges";
+    }
+
+    private static String safeString(JSONObject obj, String key, String fallback) {
+        if (obj == null || obj.isNull(key)) return fallback;
+        String value = obj.optString(key, fallback);
+        if (value == null || "null".equals(value)) return fallback;
+        return value.trim();
+    }
+
+    private String executeAuthorized(String method, String path, String jsonBody) throws IOException {
+        String token = auth.getValidAccessToken();
+        HttpResult first = performRequest(method, path, jsonBody, token);
+        if (first.status == 401) {
+            String freshToken = auth.forceReauthenticate();
+            HttpResult retry = performRequest(method, path, jsonBody, freshToken);
+            if (retry.status < 200 || retry.status >= 300) {
+                throw new IOException("KitchenOwl API Fehler (" + method + " " + path + " -> HTTP " + retry.status + ")");
+            }
+            return retry.body;
+        }
+        if (first.status < 200 || first.status >= 300) {
+            throw new IOException("KitchenOwl API Fehler (" + method + " " + path + " -> HTTP " + first.status + ")");
+        }
+        return first.body;
+    }
+
+    private HttpResult performRequest(String method, String path, String jsonBody, String token) throws IOException {
+        URL url = new URL(auth.getBaseUrl() + path);
+        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+        conn.setRequestMethod(method);
+        conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+        conn.setReadTimeout(READ_TIMEOUT_MS);
+        conn.setRequestProperty("Accept", "application/json");
+        conn.setRequestProperty("Authorization", "Bearer " + token);
+
+        try {
+            if (jsonBody != null) {
+                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                conn.setDoOutput(true);
+                byte[] bytes = jsonBody.getBytes(StandardCharsets.UTF_8);
+                OutputStream out = conn.getOutputStream();
+                try {
+                    out.write(bytes);
+                } finally {
+                    out.close();
+                }
+            }
+            int status = conn.getResponseCode();
+            InputStream stream = status >= 200 && status < 400 ? conn.getInputStream() : conn.getErrorStream();
+            String body = "";
+            if (stream != null) {
+                try {
+                    ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+                    byte[] chunk = new byte[4096];
+                    int count;
+                    while ((count = stream.read(chunk)) != -1) {
+                        buffer.write(chunk, 0, count);
+                    }
+                    body = buffer.toString("UTF-8");
+                } finally {
+                    stream.close();
+                }
+            }
+            return new HttpResult(status, body);
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    private static final class HttpResult {
+        final int status;
+        final String body;
+
+        HttpResult(int status, String body) {
+            this.status = status;
+            this.body = body;
+        }
+    }
+}

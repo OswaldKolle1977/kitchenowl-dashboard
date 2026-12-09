@@ -1,0 +1,501 @@
+// SPDX-License-Identifier: MIT
+package de.homelab.kiosksatellite.kitchenowl;
+
+import de.homelab.kiosksatellite.kitchenowl.api.KitchenOwlApiClient;
+import de.homelab.kiosksatellite.kitchenowl.api.KitchenOwlAuthManager;
+import de.homelab.kiosksatellite.kitchenowl.model.KitchenOwlModels.RecipeDetail;
+import de.homelab.kiosksatellite.kitchenowl.model.KitchenOwlModels.ShoppingItem;
+import de.homelab.kiosksatellite.kitchenowl.model.KitchenOwlModels.ShoppingList;
+import de.homelab.kiosksatellite.kitchenowl.ui.QuickAddOverlay;
+import de.homelab.kiosksatellite.kitchenowl.ui.RecipeDetailOverlay;
+import de.homelab.kiosksatellite.kitchenowl.ui.RecipeSearchOverlay;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import me.jxl.kiosk.plugins.KioskPlugin;
+import me.jxl.kiosk.plugins.OverlaySpec;
+import me.jxl.kiosk.plugins.PluginHost;
+
+/**
+ * Kiosk Satellite SDK 1 entry point for KitchenOwl.
+ * Publishes live data for two separate native dashboard cards (shopping_list & recipes)
+ * and opens native KsTheme overlays for quick-add, recipe search, and recipe details.
+ */
+public final class KitchenOwlPlugin implements KioskPlugin {
+
+    private static final String OVERLAY_QUICK_ADD = "ko_quick_add";
+    private static final String OVERLAY_RECIPE_DETAIL = "ko_recipe_detail";
+    private static final String OVERLAY_RECIPE_SEARCH = "ko_recipe_search";
+    private static final int MAX_CARD_ITEMS = 30;
+    private static final int MAX_CARD_RECIPES = 24;
+
+    private final KitchenOwlAuthManager auth = new KitchenOwlAuthManager();
+    private final KitchenOwlApiClient api = new KitchenOwlApiClient(auth);
+
+    private PluginHost host;
+    private ScheduledExecutorService worker;
+    private ScheduledFuture<?> syncTask;
+
+    private volatile int householdId = 1;
+    private volatile String defaultShoppingList = "Wocheneinkauf";
+    private volatile int syncIntervalSeconds = 60;
+    private volatile boolean hideCompleted = false;
+    private volatile boolean groupByCategory = true;
+    private volatile boolean enableQuickAdd = true;
+    private volatile boolean enablePortionScaler = true;
+    private volatile boolean enableAddIngredientsToList = true;
+
+    private volatile List<ShoppingList> shoppingLists = Collections.emptyList();
+    private volatile int activeListIndex = 0;
+    private volatile List<RecipeDetail> recipes = Collections.emptyList();
+
+    /** Required public no-argument constructor for Kiosk Satellite SDK 1. */
+    public KitchenOwlPlugin() {}
+
+    @Override
+    public synchronized void start(PluginHost host, Map<String, Object> settings) {
+        this.host = host;
+        worker = Executors.newSingleThreadScheduledExecutor();
+        applySettings(settings);
+        scheduleSync();
+    }
+
+    @Override
+    public synchronized void configure(Map<String, Object> settings) {
+        applySettings(settings);
+        scheduleSync();
+    }
+
+    @Override
+    public void execute(String command, Map<String, Object> arguments) {
+        if (host == null || command == null) return;
+
+        if ("syncNow".equals(command)) {
+            submitAsync(new Runnable() {
+                @Override public void run() { syncAll(); }
+            });
+            return;
+        }
+
+        if ("switchList".equals(command)) {
+            List<ShoppingList> current = shoppingLists;
+            if (current.size() > 1) {
+                activeListIndex = (activeListIndex + 1) % current.size();
+                publishShoppingCard(null);
+            }
+            return;
+        }
+
+        if ("openQuickAdd".equals(command)) {
+            if (!enableQuickAdd) return;
+            final ShoppingList activeList = getActiveShoppingList();
+            if (activeList == null) {
+                host.status("Keine Einkaufsliste geladen.", true);
+                return;
+            }
+            OverlaySpec spec = OverlaySpec.at(OverlaySpec.CENTER)
+                .size(520, OverlaySpec.WRAP)
+                .inset(24)
+                .closeOnOutsideTouch(true)
+                .closeOnBack(true)
+                .enter(OverlaySpec.SCALE)
+                .exit(OverlaySpec.FADE);
+            host.showOverlay(OVERLAY_QUICK_ADD, spec, new QuickAddOverlay(
+                activeList.name,
+                new QuickAddOverlay.SubmitCallback() {
+                    @Override
+                    public void onSubmit(final String itemName, final String description) {
+                        host.hideOverlay(OVERLAY_QUICK_ADD);
+                        submitAsync(new Runnable() {
+                            @Override
+                            public void run() {
+                                try {
+                                    api.addItemByName(activeList.id, itemName, description);
+                                    host.status("Hinzugefügt: " + itemName, false);
+                                    syncAll();
+                                } catch (Exception e) {
+                                    host.status("Konnte Artikel nicht hinzufügen: " + e.getMessage(), true);
+                                }
+                            }
+                        });
+                    }
+                },
+                new Runnable() {
+                    @Override public void run() { host.hideOverlay(OVERLAY_QUICK_ADD); }
+                }
+            ));
+            return;
+        }
+
+        if ("toggleItem".equals(command)) {
+            final Integer itemId = parseFirstIntArg(arguments);
+            final ShoppingList activeList = getActiveShoppingList();
+            if (itemId == null || activeList == null) return;
+
+            submitAsync(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        api.removeItem(activeList.id, itemId.intValue());
+                        syncAll();
+                    } catch (Exception e) {
+                        host.status("Artikel konnte nicht abgehakt werden: " + e.getMessage(), true);
+                    }
+                }
+            });
+            return;
+        }
+
+        if ("openRecipeSearch".equals(command)) {
+            OverlaySpec spec = OverlaySpec.at(OverlaySpec.CENTER)
+                .size(640, 560)
+                .inset(24)
+                .closeOnOutsideTouch(true)
+                .closeOnBack(true)
+                .enter(OverlaySpec.SCALE)
+                .exit(OverlaySpec.FADE);
+            host.showOverlay(OVERLAY_RECIPE_SEARCH, spec, new RecipeSearchOverlay(
+                recipes,
+                new RecipeSearchOverlay.RecipeSelectCallback() {
+                    @Override
+                    public void onSelect(int recipeId) {
+                        host.hideOverlay(OVERLAY_RECIPE_SEARCH);
+                        openRecipeById(recipeId);
+                    }
+                },
+                new Runnable() {
+                    @Override public void run() { host.hideOverlay(OVERLAY_RECIPE_SEARCH); }
+                }
+            ));
+            return;
+        }
+
+        if ("openRecipe".equals(command)) {
+            Integer recipeId = parseFirstIntArg(arguments);
+            if (recipeId != null) {
+                openRecipeById(recipeId.intValue());
+            } else if (!recipes.isEmpty()) {
+                openRecipeById(recipes.get(0).id);
+            }
+        }
+    }
+
+    @Override
+    public void onEvent(String event, Map<String, Object> payload) {
+        // Optional host lifecycle events
+    }
+
+    @Override
+    public synchronized void stop() {
+        if (syncTask != null) {
+            syncTask.cancel(true);
+            syncTask = null;
+        }
+        if (worker != null) {
+            worker.shutdownNow();
+            worker = null;
+        }
+        if (host != null) {
+            try {
+                host.hideOverlay(OVERLAY_QUICK_ADD);
+                host.hideOverlay(OVERLAY_RECIPE_DETAIL);
+                host.hideOverlay(OVERLAY_RECIPE_SEARCH);
+                host.removeCardData("shopping");
+                host.removeCardData("recipes");
+            } catch (Exception ignored) {
+                // Ignore host cleanup errors during shutdown
+            }
+        }
+        auth.clear();
+        host = null;
+    }
+
+    private void openRecipeById(final int recipeId) {
+        submitAsync(new Runnable() {
+            @Override
+            public void run() {
+                RecipeDetail detail = findCachedRecipe(recipeId);
+                try {
+                    detail = api.fetchRecipeDetail(recipeId);
+                } catch (Exception ignored) {
+                    // Use cached recipe summary if detail fetch fails
+                }
+                if (detail == null || host == null) return;
+                final RecipeDetail resolved = detail;
+                OverlaySpec spec = OverlaySpec.at(OverlaySpec.CENTER)
+                    .size(720, 620)
+                    .inset(24)
+                    .closeOnOutsideTouch(true)
+                    .closeOnBack(true)
+                    .enter(OverlaySpec.SCALE)
+                    .exit(OverlaySpec.FADE);
+                host.showOverlay(OVERLAY_RECIPE_DETAIL, spec, new RecipeDetailOverlay(
+                    resolved,
+                    enablePortionScaler,
+                    enableAddIngredientsToList,
+                    new RecipeDetailOverlay.AddIngredientsCallback() {
+                        @Override
+                        public void onAddIngredients(final List<String[]> pairs) {
+                            host.hideOverlay(OVERLAY_RECIPE_DETAIL);
+                            submitAsync(new Runnable() {
+                                @Override
+                                public void run() {
+                                    ShoppingList list = getActiveShoppingList();
+                                    if (list == null) {
+                                        host.status("Keine Einkaufsliste verfügbar.", true);
+                                        return;
+                                    }
+                                    int added = 0;
+                                    for (String[] pair : pairs) {
+                                        try {
+                                            api.addItemByName(list.id, pair[0], pair[1]);
+                                            added++;
+                                        } catch (Exception ignored) {
+                                            // Continue with remaining ingredients
+                                        }
+                                    }
+                                    host.status(added + " Zutaten auf " + list.name + " gesetzt", false);
+                                    syncAll();
+                                }
+                            });
+                        }
+                    },
+                    new Runnable() {
+                        @Override public void run() { host.hideOverlay(OVERLAY_RECIPE_DETAIL); }
+                    }
+                ));
+            }
+        });
+    }
+
+    private void applySettings(Map<String, Object> settings) {
+        String serverUrl = getString(settings, "serverUrl", "https://kitchenowl.heimnetz.lan");
+        String username = getString(settings, "username", "");
+        String password = getString(settings, "password", "");
+        householdId = Math.max(1, getInt(settings, "householdId", 1));
+        defaultShoppingList = getString(settings, "defaultShoppingList", "Wocheneinkauf");
+        syncIntervalSeconds = Math.max(15, getInt(settings, "syncIntervalSeconds", 60));
+        int refreshBuffer = Math.max(30, getInt(settings, "tokenRefreshBufferSeconds", 120));
+        hideCompleted = getBoolean(settings, "hideCompleted", false);
+        groupByCategory = getBoolean(settings, "groupByCategory", true);
+        enableQuickAdd = getBoolean(settings, "enableQuickAdd", true);
+        enablePortionScaler = getBoolean(settings, "enablePortionScaler", true);
+        enableAddIngredientsToList = getBoolean(settings, "enableAddIngredientsToList", true);
+
+        auth.configure(serverUrl, username, password, refreshBuffer);
+    }
+
+    private synchronized void scheduleSync() {
+        if (syncTask != null) {
+            syncTask.cancel(false);
+        }
+        if (worker == null || worker.isShutdown()) return;
+        syncTask = worker.scheduleAtFixedRate(new Runnable() {
+            @Override
+            public void run() {
+                syncAll();
+            }
+        }, 0, syncIntervalSeconds, TimeUnit.SECONDS);
+    }
+
+    private void submitAsync(Runnable task) {
+        ScheduledExecutorService exec = worker;
+        if (exec != null && !exec.isShutdown()) {
+            exec.execute(task);
+        }
+    }
+
+    private void syncAll() {
+        if (host == null) return;
+        if (!auth.isConfigured()) {
+            String msg = "Bitte Server-URL, Benutzername & Passwort in den Plugin-Einstellungen hinterlegen.";
+            publishShoppingCard(msg);
+            publishRecipesCard(msg);
+            return;
+        }
+
+        try {
+            List<ShoppingList> fetchedLists = api.fetchShoppingLists(householdId);
+            shoppingLists = fetchedLists;
+            if (activeListIndex >= fetchedLists.size()) {
+                activeListIndex = findPreferredListIndex(fetchedLists, defaultShoppingList);
+            }
+            publishShoppingCard(null);
+        } catch (Exception e) {
+            publishShoppingCard(safeMessage(e));
+        }
+
+        try {
+            recipes = api.fetchRecipes(householdId);
+            publishRecipesCard(null);
+        } catch (Exception e) {
+            publishRecipesCard(safeMessage(e));
+        }
+    }
+
+    private void publishShoppingCard(String errorMessage) {
+        if (host == null) return;
+        ShoppingList active = getActiveShoppingList();
+
+        List<Map<String, Object>> itemRows = new ArrayList<>();
+        int openCount = 0;
+        if (active != null) {
+            List<ShoppingItem> sorted = new ArrayList<>(active.items);
+            if (groupByCategory) {
+                Collections.sort(sorted, new Comparator<ShoppingItem>() {
+                    @Override
+                    public int compare(ShoppingItem a, ShoppingItem b) {
+                        if (a.completed != b.completed) return a.completed ? 1 : -1;
+                        int catCmp = a.category.compareToIgnoreCase(b.category);
+                        return catCmp != 0 ? catCmp : a.name.compareToIgnoreCase(b.name);
+                    }
+                });
+            }
+            for (ShoppingItem item : sorted) {
+                if (!item.completed) openCount++;
+                if (hideCompleted && item.completed) continue;
+                if (itemRows.size() >= MAX_CARD_ITEMS) continue;
+
+                Map<String, Object> row = new HashMap<>();
+                row.put("id", item.id);
+                row.put("name", item.name);
+                row.put("completed", item.completed);
+                String meta = !item.description.isEmpty()
+                    ? (item.description + " \u00B7 " + item.category)
+                    : item.category;
+                row.put("meta", meta);
+                itemRows.add(row);
+            }
+        }
+
+        Map<String, Object> card = new HashMap<>();
+        card.put("listName", active != null ? active.name : "Einkaufsliste");
+        card.put("listCount", shoppingLists.size());
+        card.put("openCount", openCount);
+        card.put("quickAddEnabled", enableQuickAdd);
+        card.put("subtitle", openCount == 1 ? "1 offener Artikel" : (openCount + " offene Artikel"));
+        card.put("error", errorMessage != null ? errorMessage : "");
+        card.put("items", itemRows);
+
+        try {
+            host.publishCardData("shopping", card);
+        } catch (Exception e) {
+            host.status("publishCardData(shopping) fehlgeschlagen: " + safeMessage(e), true);
+        }
+    }
+
+    private void publishRecipesCard(String errorMessage) {
+        if (host == null) return;
+        List<Map<String, Object>> rows = new ArrayList<>();
+        List<RecipeDetail> list = recipes;
+        for (int i = 0; i < list.size() && rows.size() < MAX_CARD_RECIPES; i++) {
+            RecipeDetail recipe = list.get(i);
+            Map<String, Object> row = new HashMap<>();
+            row.put("id", recipe.id);
+            row.put("name", recipe.name);
+            StringBuilder meta = new StringBuilder();
+            meta.append(recipe.category);
+            if (recipe.totalMinutes() > 0) {
+                meta.append(" \u00B7 ").append(recipe.totalMinutes()).append(" Min.");
+            }
+            meta.append(" \u00B7 ").append(recipe.yields).append(" Port.");
+            if (!recipe.ingredients.isEmpty()) {
+                meta.append(" \u00B7 ").append(recipe.ingredients.size()).append(" Zutaten");
+            }
+            row.put("meta", meta.toString());
+            rows.add(row);
+        }
+
+        Map<String, Object> card = new HashMap<>();
+        card.put("count", list.size());
+        card.put("subtitle", list.size() == 1 ? "1 Rezept verfügbar" : (list.size() + " Rezepte verfügbar"));
+        card.put("error", errorMessage != null ? errorMessage : "");
+        card.put("items", rows);
+
+        try {
+            host.publishCardData("recipes", card);
+        } catch (Exception e) {
+            host.status("publishCardData(recipes) fehlgeschlagen: " + safeMessage(e), true);
+        }
+    }
+
+    private ShoppingList getActiveShoppingList() {
+        List<ShoppingList> lists = shoppingLists;
+        if (lists.isEmpty()) return null;
+        int idx = activeListIndex;
+        if (idx < 0 || idx >= lists.size()) {
+            idx = findPreferredListIndex(lists, defaultShoppingList);
+            activeListIndex = idx;
+        }
+        return lists.get(idx);
+    }
+
+    private static int findPreferredListIndex(List<ShoppingList> lists, String preferredName) {
+        if (preferredName != null && !preferredName.trim().isEmpty()) {
+            for (int i = 0; i < lists.size(); i++) {
+                if (lists.get(i).name.equalsIgnoreCase(preferredName.trim())) {
+                    return i;
+                }
+            }
+        }
+        return 0;
+    }
+
+    private RecipeDetail findCachedRecipe(int recipeId) {
+        for (RecipeDetail r : recipes) {
+            if (r.id == recipeId) return r;
+        }
+        return null;
+    }
+
+    private static Integer parseFirstIntArg(Map<String, Object> arguments) {
+        if (arguments == null) return null;
+        Object rawArgs = arguments.get("args");
+        if (rawArgs instanceof List<?>) {
+            List<?> list = (List<?>) rawArgs;
+            if (!list.isEmpty() && list.get(0) != null) {
+                try {
+                    return Integer.valueOf(Integer.parseInt(String.valueOf(list.get(0)).trim()));
+                } catch (NumberFormatException ignored) {
+                    return null;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String getString(Map<String, Object> map, String key, String fallback) {
+        if (map == null || !map.containsKey(key) || map.get(key) == null) return fallback;
+        return String.valueOf(map.get(key));
+    }
+
+    private static int getInt(Map<String, Object> map, String key, int fallback) {
+        if (map == null || !map.containsKey(key) || map.get(key) == null) return fallback;
+        Object v = map.get(key);
+        if (v instanceof Number) return ((Number) v).intValue();
+        try {
+            return (int) Math.round(Double.parseDouble(String.valueOf(v)));
+        } catch (NumberFormatException ignored) {
+            return fallback;
+        }
+    }
+
+    private static boolean getBoolean(Map<String, Object> map, String key, boolean fallback) {
+        if (map == null || !map.containsKey(key) || map.get(key) == null) return fallback;
+        Object v = map.get(key);
+        if (v instanceof Boolean) return ((Boolean) v).booleanValue();
+        return Boolean.parseBoolean(String.valueOf(v));
+    }
+
+    private static String safeMessage(Exception e) {
+        String msg = e != null ? e.getMessage() : null;
+        return msg != null && !msg.trim().isEmpty() ? msg : "Verbindungsfehler zu KitchenOwl";
+    }
+}
