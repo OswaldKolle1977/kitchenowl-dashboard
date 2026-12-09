@@ -4,11 +4,11 @@ Offizielles **Kiosk Satellite SDK 1** Native-Dashboard-Plugin für selbst gehost
 
 ## Enthalten: Zwei separate Native-Dashboard-Karten
 
-1. **`shopping_list` — KitchenOwl Einkaufsliste** (`assets/cards/shopping-list.json`)
+1. **`plugin:kitchenowl-dashboard/shopping-list` — KitchenOwl Einkaufsliste** (`assets/cards/shopping-list.json`)
    - Zeigt offene Artikel direkt im Native Dashboard an (nach Kategorien sortierbar)
    - Tippen auf einen Artikel hakt ihn direkt in KitchenOwl ab
    - Schnelleingabe über natives Kiosk-Satellite-Overlay (`QuickAddOverlay`) und Listenwechsel
-2. **`recipes` — KitchenOwl Rezepte** (`assets/cards/recipes.json`)
+2. **`plugin:kitchenowl-dashboard/recipes` — KitchenOwl Rezepte** (`assets/cards/recipes.json`)
    - Zeigt alle Rezepte des KitchenOwl-Haushalts mit Kategorie, Zubereitungszeit und Portionen
    - Rezept-Such-Overlay (`RecipeSearchOverlay`) sowie Detail-Overlay (`RecipeDetailOverlay`) mit Portionsskalierung (1–16), Zubereitungsschritten und 1-Tap-Übernahme ausgewählter Zutaten auf die Einkaufsliste
 

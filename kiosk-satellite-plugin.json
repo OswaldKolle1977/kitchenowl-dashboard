@@ -146,9 +146,9 @@
   "dashboard": {
     "cards": [
       {
-        "key": "shopping_list",
+        "key": "shopping-list",
         "name": "KitchenOwl Einkaufsliste",
-        "description": "Offene Artikel direkt auf dem Kiosk-Tablet abhaken, Listen wechseln und neue Artikel per Schnelleingabe erfassen.",
+        "description": "Artikel direkt auf dem Tablet abhaken, Listen wechseln und per Schnelleingabe hinzufügen.",
         "icon": "mdi:cart-outline",
         "group": "information",
         "template": "cards/shopping-list.json",
@@ -160,7 +160,7 @@
       {
         "key": "recipes",
         "name": "KitchenOwl Rezepte",
-        "description": "Rezepte suchen, Zubereitung im Detail lesen, Portionen skalieren und Zutaten direkt auf die Einkaufsliste setzen.",
+        "description": "Rezepte suchen, Zubereitung lesen, Portionen skalieren und Zutaten auf die Einkaufsliste setzen.",
         "icon": "mdi:silverware-fork-knife",
         "group": "information",
         "template": "cards/recipes.json",
