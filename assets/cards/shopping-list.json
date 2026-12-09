@@ -178,9 +178,14 @@
             12
           ],
           "fill": "skin.box",
+          "opacity": "=item.completed ? 0.62 : 1",
           "tap": {
             "action": "navigate",
-            "navigation_path": "=item.tapUrl"
+            "navigation_path": "=item.editUrl"
+          },
+          "double_tap": {
+            "action": "navigate",
+            "navigation_path": "=item.toggleUrl"
           },
           "child": {
             "type": "row",
@@ -202,7 +207,7 @@
                 "children": [
                   {
                     "type": "text",
-                    "text": "=item.name",
+                    "text": "=item.displayName ?? item.name",
                     "size": 14,
                     "weight": "medium",
                     "color": "=item.completed ? skin.muted : skin.text",
@@ -217,6 +222,12 @@
                     "max_lines": 1
                   }
                 ]
+              },
+              {
+                "type": "icon",
+                "icon": "=item.completed ? 'mdi:undo-variant' : 'mdi:pencil-outline'",
+                "size": 16,
+                "color": "=item.completed ? '#10b981' : skin.muted"
               }
             ]
           }

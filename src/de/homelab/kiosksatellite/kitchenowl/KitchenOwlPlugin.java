@@ -6,6 +6,7 @@ import de.homelab.kiosksatellite.kitchenowl.api.KitchenOwlAuthManager;
 import de.homelab.kiosksatellite.kitchenowl.model.KitchenOwlModels.RecipeDetail;
 import de.homelab.kiosksatellite.kitchenowl.model.KitchenOwlModels.ShoppingItem;
 import de.homelab.kiosksatellite.kitchenowl.model.KitchenOwlModels.ShoppingList;
+import de.homelab.kiosksatellite.kitchenowl.ui.EditItemOverlay;
 import de.homelab.kiosksatellite.kitchenowl.ui.QuickAddOverlay;
 import de.homelab.kiosksatellite.kitchenowl.ui.RecipeDetailOverlay;
 import de.homelab.kiosksatellite.kitchenowl.ui.RecipeSearchOverlay;
@@ -14,8 +15,11 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -27,17 +31,19 @@ import me.jxl.kiosk.plugins.PluginHost;
 /**
  * Kiosk Satellite SDK 1 entry point for KitchenOwl.
  * Publishes live data for two separate native dashboard cards (shopping-list & recipes)
- * and opens native KsTheme overlays for quick-add, full shopping checklist, recipe search, and recipe details.
+ * and opens native KsTheme overlays for quick-add, item edit, full shopping checklist, recipe search, and recipe details.
  */
 public final class KitchenOwlPlugin implements KioskPlugin {
 
     private static final String PLUGIN_ID = "kitchenowl-dashboard";
     private static final String OVERLAY_QUICK_ADD = "ko_quick_add";
+    private static final String OVERLAY_EDIT_ITEM = "ko_edit_item";
     private static final String OVERLAY_SHOPPING_LIST = "ko_shopping_list";
     private static final String OVERLAY_RECIPE_DETAIL = "ko_recipe_detail";
     private static final String OVERLAY_RECIPE_SEARCH = "ko_recipe_search";
-    private static final int MAX_CARD_ITEMS = 10;
-    private static final int MAX_CARD_RECIPES = 5;
+    private static final int MAX_CARD_ITEMS = 6;
+    private static final int MAX_CARD_RECIPES = 3;
+    private static final long RECENT_COMPLETED_TTL_MS = 5L * 60L * 1000L;
 
     private final KitchenOwlAuthManager auth = new KitchenOwlAuthManager();
     private final KitchenOwlApiClient api = new KitchenOwlApiClient(auth);
@@ -57,11 +63,34 @@ public final class KitchenOwlPlugin implements KioskPlugin {
 
     private volatile List<ShoppingList> shoppingLists = Collections.emptyList();
     private volatile int activeListIndex = 0;
-    private volatile List<Integer> displayedShoppingItemIds = Collections.emptyList();
+    private volatile List<DisplayedSlotItem> displayedShoppingSlots = Collections.emptyList();
     private volatile List<Integer> displayedRecipeIds = Collections.emptyList();
+    private final Map<Integer, List<CompletedRecord>> recentlyCompletedByList = new HashMap<>();
     private volatile int lastToggleSlot = -1;
     private volatile long lastToggleAtMs = 0L;
     private volatile List<RecipeDetail> recipes = Collections.emptyList();
+
+    private static final class CompletedRecord {
+        final ShoppingItem item;
+        final long expiresAtMs;
+
+        CompletedRecord(ShoppingItem item, long expiresAtMs) {
+            this.item = item;
+            this.expiresAtMs = expiresAtMs;
+        }
+    }
+
+    private static final class DisplayedSlotItem {
+        final int listId;
+        final ShoppingItem item;
+        final boolean completed;
+
+        DisplayedSlotItem(int listId, ShoppingItem item, boolean completed) {
+            this.listId = listId;
+            this.item = item;
+            this.completed = completed;
+        }
+    }
 
     /** Required public no-argument constructor for Kiosk Satellite SDK 1. */
     public KitchenOwlPlugin() {}
@@ -147,7 +176,8 @@ public final class KitchenOwlPlugin implements KioskPlugin {
                 host.status("Keine aktive Einkaufsliste gefunden.", true);
                 return;
             }
-            List<ShoppingItem> visibleItems = getSortedShoppingItems(activeList);
+            List<ShoppingItem> openItems = getSortedOpenShoppingItems(activeList);
+            List<ShoppingItem> recentItems = getActiveRecentCompleted(activeList);
             OverlaySpec spec = OverlaySpec.at(OverlaySpec.CENTER)
                 .size(640, 580)
                 .inset(24)
@@ -157,17 +187,50 @@ public final class KitchenOwlPlugin implements KioskPlugin {
                 .exit(OverlaySpec.FADE);
             host.showOverlay(OVERLAY_SHOPPING_LIST, spec, new ShoppingListOverlay(
                 activeList.name,
-                visibleItems,
-                new ShoppingListOverlay.CheckOffCallback() {
+                openItems,
+                recentItems,
+                hideCompleted,
+                new ShoppingListOverlay.ItemActionCallback() {
                     @Override
-                    public void onCheckOff(int itemId) {
-                        checkOffShoppingItem(activeList.id, itemId);
+                    public void onEdit(ShoppingItem item) {
+                        host.hideOverlay(OVERLAY_SHOPPING_LIST);
+                        openEditItemOverlay(activeList.id, item);
+                    }
+
+                    @Override
+                    public void onCheckOff(ShoppingItem item) {
+                        checkOffShoppingItem(activeList.id, item);
+                    }
+
+                    @Override
+                    public void onRestore(ShoppingItem item) {
+                        restoreShoppingItem(activeList.id, item);
                     }
                 },
                 new Runnable() {
                     @Override public void run() { host.hideOverlay(OVERLAY_SHOPPING_LIST); }
                 }
             ));
+            return;
+        }
+
+        if (command != null && command.startsWith("edit") && command.length() > 4 && Character.isDigit(command.charAt(4))) {
+            int slot;
+            try {
+                slot = Integer.parseInt(command.substring(4));
+            } catch (NumberFormatException ignored) {
+                return;
+            }
+            List<DisplayedSlotItem> slots = displayedShoppingSlots;
+            if (slot < 0 || slot >= slots.size()) {
+                return;
+            }
+            DisplayedSlotItem slotItem = slots.get(slot);
+            if (slotItem.completed) {
+                restoreShoppingItem(slotItem.listId, slotItem.item);
+            } else {
+                openEditItemOverlay(slotItem.listId, slotItem.item);
+            }
             return;
         }
 
@@ -179,31 +242,22 @@ public final class KitchenOwlPlugin implements KioskPlugin {
                 return;
             }
             long now = System.currentTimeMillis();
-            if (slot == lastToggleSlot && (now - lastToggleAtMs) < 400L) {
+            if (slot == lastToggleSlot && (now - lastToggleAtMs) < 350L) {
                 return;
             }
             lastToggleSlot = slot;
             lastToggleAtMs = now;
 
-            List<Integer> currentIds = displayedShoppingItemIds;
-            final ShoppingList activeList = getActiveShoppingList();
-            if (activeList == null || slot < 0 || slot >= currentIds.size()) {
+            List<DisplayedSlotItem> slots = displayedShoppingSlots;
+            if (slot < 0 || slot >= slots.size()) {
                 return;
             }
-            checkOffShoppingItem(activeList.id, currentIds.get(slot).intValue());
-            return;
-        }
-
-        if ("toggleItem".equals(command)) {
-            final Integer itemId = parseFirstIntArg(arguments);
-            final ShoppingList activeList = getActiveShoppingList();
-            if (itemId == null || activeList == null) {
-                String msg = "Artikel-ID fehlt (args=" + String.valueOf(arguments) + ")";
-                host.status(msg, true);
-                publishShoppingCard(msg);
-                return;
+            DisplayedSlotItem slotItem = slots.get(slot);
+            if (slotItem.completed) {
+                restoreShoppingItem(slotItem.listId, slotItem.item);
+            } else {
+                checkOffShoppingItem(slotItem.listId, slotItem.item);
             }
-            checkOffShoppingItem(activeList.id, itemId.intValue());
             return;
         }
 
@@ -244,30 +298,76 @@ public final class KitchenOwlPlugin implements KioskPlugin {
             }
             return;
         }
-
-        if ("openRecipe".equals(command)) {
-            Integer recipeId = parseFirstIntArg(arguments);
-            if (recipeId != null) {
-                openRecipeById(recipeId.intValue());
-            } else if (!recipes.isEmpty()) {
-                openRecipeById(recipes.get(0).id);
-            }
-        }
     }
 
-    private void checkOffShoppingItem(final int listId, final int itemId) {
-        // Optimistically remove item so the tablet reflects the check-off immediately
-        removeItemOptimistically(listId, itemId);
+    private void openEditItemOverlay(final int listId, final ShoppingItem item) {
+        if (host == null || item == null) return;
+        OverlaySpec spec = OverlaySpec.at(OverlaySpec.CENTER)
+            .size(560, 360)
+            .inset(24)
+            .closeOnOutsideTouch(true)
+            .closeOnBack(true)
+            .enter(OverlaySpec.SCALE)
+            .exit(OverlaySpec.FADE);
+        host.showOverlay(OVERLAY_EDIT_ITEM, spec, new EditItemOverlay(
+            item,
+            new EditItemOverlay.SaveCallback() {
+                @Override
+                public void onSave(final String newName, final String newDescription) {
+                    host.hideOverlay(OVERLAY_EDIT_ITEM);
+                    updateItemOptimistically(listId, item.id, newName, newDescription);
+                    publishShoppingCard(null);
+                    submitAsync(new Runnable() {
+                        @Override
+                        public void run() {
+                            try {
+                                api.updateItem(listId, item, newName, newDescription);
+                                host.status("Gespeichert: " + newName, false);
+                                syncAll();
+                            } catch (Exception e) {
+                                String err = "Speichern fehlgeschlagen: " + safeMessage(e);
+                                host.status(err, true);
+                                try {
+                                    shoppingLists = api.fetchShoppingLists(householdId);
+                                } catch (Exception ignored) {
+                                    // Keep last known lists
+                                }
+                                publishShoppingCard(err);
+                            }
+                        }
+                    });
+                }
+            },
+            new Runnable() {
+                @Override
+                public void run() {
+                    host.hideOverlay(OVERLAY_EDIT_ITEM);
+                    checkOffShoppingItem(listId, item);
+                }
+            },
+            new Runnable() {
+                @Override public void run() { host.hideOverlay(OVERLAY_EDIT_ITEM); }
+            }
+        ));
+    }
+
+    private void checkOffShoppingItem(final int listId, final ShoppingItem item) {
+        if (item == null) return;
+        // Optimistically remove from open items and keep in 5-minute Undo grace list
+        removeItemOptimistically(listId, item.id);
+        addRecentCompleted(listId, item);
+        scheduleRecentExpiryRefresh();
         publishShoppingCard(null);
 
         submitAsync(new Runnable() {
             @Override
             public void run() {
                 try {
-                    api.removeItem(listId, itemId);
-                    host.status("Artikel abgehakt", false);
+                    api.removeItem(listId, item.id);
+                    host.status("Abgehakt: " + item.name, false);
                     syncAll();
                 } catch (Exception e) {
+                    removeRecentCompleted(listId, item.id);
                     String err = "Abhaken fehlgeschlagen: " + safeMessage(e);
                     host.status(err, true);
                     try {
@@ -279,6 +379,45 @@ public final class KitchenOwlPlugin implements KioskPlugin {
                 }
             }
         });
+    }
+
+    private void restoreShoppingItem(final int listId, final ShoppingItem item) {
+        if (item == null) return;
+        removeRecentCompleted(listId, item.id);
+        addItemOptimistically(listId, new ShoppingItem(item.id, item.name, item.description, item.category, false));
+        publishShoppingCard(null);
+
+        submitAsync(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    api.restoreItem(listId, item);
+                    host.status("Wiederhergestellt: " + item.name, false);
+                    syncAll();
+                } catch (Exception e) {
+                    String err = "Wiederherstellen fehlgeschlagen: " + safeMessage(e);
+                    host.status(err, true);
+                    try {
+                        shoppingLists = api.fetchShoppingLists(householdId);
+                    } catch (Exception ignored) {
+                        // Keep last known lists
+                    }
+                    publishShoppingCard(err);
+                }
+            }
+        });
+    }
+
+    private void scheduleRecentExpiryRefresh() {
+        ScheduledExecutorService exec = worker;
+        if (exec != null && !exec.isShutdown()) {
+            exec.schedule(new Runnable() {
+                @Override
+                public void run() {
+                    publishShoppingCard(null);
+                }
+            }, RECENT_COMPLETED_TTL_MS + 500L, TimeUnit.MILLISECONDS);
+        }
     }
 
     @Override
@@ -299,6 +438,7 @@ public final class KitchenOwlPlugin implements KioskPlugin {
         if (host != null) {
             try {
                 host.hideOverlay(OVERLAY_QUICK_ADD);
+                host.hideOverlay(OVERLAY_EDIT_ITEM);
                 host.hideOverlay(OVERLAY_SHOPPING_LIST);
                 host.hideOverlay(OVERLAY_RECIPE_DETAIL);
                 host.hideOverlay(OVERLAY_RECIPE_SEARCH);
@@ -435,7 +575,7 @@ public final class KitchenOwlPlugin implements KioskPlugin {
         }
     }
 
-    private List<ShoppingItem> getSortedShoppingItems(ShoppingList active) {
+    private List<ShoppingItem> getSortedOpenShoppingItems(ShoppingList active) {
         List<ShoppingItem> result = new ArrayList<>();
         if (active == null) return result;
         List<ShoppingItem> sorted = new ArrayList<>(active.items);
@@ -443,17 +583,89 @@ public final class KitchenOwlPlugin implements KioskPlugin {
             Collections.sort(sorted, new Comparator<ShoppingItem>() {
                 @Override
                 public int compare(ShoppingItem a, ShoppingItem b) {
-                    if (a.completed != b.completed) return a.completed ? 1 : -1;
                     int catCmp = a.category.compareToIgnoreCase(b.category);
                     return catCmp != 0 ? catCmp : a.name.compareToIgnoreCase(b.name);
                 }
             });
         }
         for (ShoppingItem item : sorted) {
-            if (hideCompleted && item.completed) continue;
-            result.add(item);
+            if (!item.completed) {
+                result.add(item);
+            }
         }
         return result;
+    }
+
+    private void addRecentCompleted(int listId, ShoppingItem item) {
+        long expiresAt = System.currentTimeMillis() + RECENT_COMPLETED_TTL_MS;
+        synchronized (recentlyCompletedByList) {
+            List<CompletedRecord> list = recentlyCompletedByList.get(Integer.valueOf(listId));
+            if (list == null) {
+                list = new ArrayList<>();
+                recentlyCompletedByList.put(Integer.valueOf(listId), list);
+            }
+            Iterator<CompletedRecord> it = list.iterator();
+            while (it.hasNext()) {
+                CompletedRecord rec = it.next();
+                if (rec.item.id == item.id) {
+                    it.remove();
+                }
+            }
+            list.add(0, new CompletedRecord(
+                new ShoppingItem(item.id, item.name, item.description, item.category, true),
+                expiresAt
+            ));
+        }
+    }
+
+    private void removeRecentCompleted(int listId, int itemId) {
+        synchronized (recentlyCompletedByList) {
+            List<CompletedRecord> list = recentlyCompletedByList.get(Integer.valueOf(listId));
+            if (list == null) return;
+            Iterator<CompletedRecord> it = list.iterator();
+            while (it.hasNext()) {
+                if (it.next().item.id == itemId) {
+                    it.remove();
+                }
+            }
+        }
+    }
+
+    private List<ShoppingItem> getActiveRecentCompleted(ShoppingList active) {
+        List<ShoppingItem> result = new ArrayList<>();
+        if (active == null) return result;
+        long now = System.currentTimeMillis();
+        Set<Integer> openIds = new HashSet<>();
+        for (ShoppingItem item : active.items) {
+            if (!item.completed) openIds.add(Integer.valueOf(item.id));
+        }
+        synchronized (recentlyCompletedByList) {
+            List<CompletedRecord> list = recentlyCompletedByList.get(Integer.valueOf(active.id));
+            if (list == null) return result;
+            Iterator<CompletedRecord> it = list.iterator();
+            while (it.hasNext()) {
+                CompletedRecord rec = it.next();
+                if (rec.expiresAtMs <= now || openIds.contains(Integer.valueOf(rec.item.id))) {
+                    it.remove();
+                } else {
+                    result.add(rec.item);
+                }
+            }
+        }
+        return result;
+    }
+
+    private static String strikeThrough(String text) {
+        if (text == null || text.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder(text.length() * 2);
+        for (int i = 0; i < text.length(); i++) {
+            char ch = text.charAt(i);
+            sb.append(ch);
+            if (!Character.isWhitespace(ch)) {
+                sb.append('\u0336');
+            }
+        }
+        return sb.toString();
     }
 
     private void publishShoppingCard(String errorMessage) {
@@ -461,33 +673,60 @@ public final class KitchenOwlPlugin implements KioskPlugin {
         ShoppingList active = getActiveShoppingList();
 
         List<Map<String, Object>> itemRows = new ArrayList<>();
-        List<Integer> slotIds = new ArrayList<>();
+        List<DisplayedSlotItem> slotItems = new ArrayList<>();
         int openCount = 0;
         int totalVisible = 0;
         if (active != null) {
-            for (ShoppingItem item : active.items) {
-                if (!item.completed) openCount++;
-            }
-            List<ShoppingItem> visibleItems = getSortedShoppingItems(active);
-            totalVisible = visibleItems.size();
-            for (ShoppingItem item : visibleItems) {
-                if (itemRows.size() >= MAX_CARD_ITEMS) break;
+            List<ShoppingItem> openItems = getSortedOpenShoppingItems(active);
+            openCount = openItems.size();
+            List<ShoppingItem> recentItems = hideCompleted
+                ? Collections.<ShoppingItem>emptyList()
+                : getActiveRecentCompleted(active);
+            totalVisible = openItems.size() + recentItems.size();
+
+            // Reserve up to 2 bottom slots for recently checked-off items so Undo stays visible on the card
+            int reservedForRecent = recentItems.isEmpty() ? 0 : Math.min(2, recentItems.size());
+            int maxOpenSlots = Math.max(1, MAX_CARD_ITEMS - reservedForRecent);
+            int openToShow = Math.min(openItems.size(), maxOpenSlots);
+            int remainingSlots = MAX_CARD_ITEMS - openToShow;
+            int recentToShow = Math.min(recentItems.size(), remainingSlots);
+
+            for (int i = 0; i < openToShow; i++) {
+                ShoppingItem item = openItems.get(i);
                 int slotIdx = itemRows.size();
-                slotIds.add(Integer.valueOf(item.id));
+                slotItems.add(new DisplayedSlotItem(active.id, item, false));
 
                 Map<String, Object> row = new HashMap<>();
                 row.put("id", Integer.toString(item.id));
-                row.put("tapUrl", "ks://plugin/" + PLUGIN_ID + "/toggle" + slotIdx);
+                row.put("editUrl", "ks://plugin/" + PLUGIN_ID + "/edit" + slotIdx);
+                row.put("toggleUrl", "ks://plugin/" + PLUGIN_ID + "/toggle" + slotIdx);
                 row.put("name", item.name);
-                row.put("completed", item.completed);
+                row.put("displayName", item.name);
+                row.put("completed", false);
                 String meta = !item.description.isEmpty()
                     ? (item.description + " \u00B7 " + item.category)
                     : item.category;
                 row.put("meta", meta);
                 itemRows.add(row);
             }
+
+            for (int i = 0; i < recentToShow; i++) {
+                ShoppingItem item = recentItems.get(i);
+                int slotIdx = itemRows.size();
+                slotItems.add(new DisplayedSlotItem(active.id, item, true));
+
+                Map<String, Object> row = new HashMap<>();
+                row.put("id", Integer.toString(item.id));
+                row.put("editUrl", "ks://plugin/" + PLUGIN_ID + "/edit" + slotIdx);
+                row.put("toggleUrl", "ks://plugin/" + PLUGIN_ID + "/toggle" + slotIdx);
+                row.put("name", item.name);
+                row.put("displayName", strikeThrough(item.name));
+                row.put("completed", true);
+                row.put("meta", "Abgehakt \u00B7 Tippen für Undo");
+                itemRows.add(row);
+            }
         }
-        displayedShoppingItemIds = slotIds;
+        displayedShoppingSlots = slotItems;
 
         boolean hasMore = totalVisible > itemRows.size();
         Map<String, Object> card = new HashMap<>();
@@ -498,7 +737,8 @@ public final class KitchenOwlPlugin implements KioskPlugin {
         card.put("hasMore", hasMore);
         card.put("moreLabel", "Alle " + totalVisible + " Artikel öffnen");
         card.put("quickAddEnabled", enableQuickAdd);
-        card.put("subtitle", openCount == 1 ? "1 offener Artikel" : (openCount + " offene Artikel"));
+        String countText = openCount == 1 ? "1 offen" : (openCount + " offen");
+        card.put("subtitle", countText + " \u00B7 2\u00D7 Tipp: Abhaken");
         card.put("error", errorMessage != null ? errorMessage : "");
         card.put("items", itemRows);
 
@@ -595,6 +835,51 @@ public final class KitchenOwlPlugin implements KioskPlugin {
                     }
                 }
                 updated.add(new ShoppingList(list.id, list.name, remaining));
+            }
+        }
+        shoppingLists = updated;
+    }
+
+    private void addItemOptimistically(int listId, ShoppingItem restored) {
+        List<ShoppingList> current = shoppingLists;
+        List<ShoppingList> updated = new ArrayList<>(current.size());
+        for (ShoppingList list : current) {
+            if (list.id != listId) {
+                updated.add(list);
+            } else {
+                List<ShoppingItem> nextItems = new ArrayList<>(list.items);
+                boolean exists = false;
+                for (ShoppingItem item : nextItems) {
+                    if (item.id == restored.id) {
+                        exists = true;
+                        break;
+                    }
+                }
+                if (!exists) {
+                    nextItems.add(restored);
+                }
+                updated.add(new ShoppingList(list.id, list.name, nextItems));
+            }
+        }
+        shoppingLists = updated;
+    }
+
+    private void updateItemOptimistically(int listId, int itemId, String newName, String newDesc) {
+        List<ShoppingList> current = shoppingLists;
+        List<ShoppingList> updated = new ArrayList<>(current.size());
+        for (ShoppingList list : current) {
+            if (list.id != listId) {
+                updated.add(list);
+            } else {
+                List<ShoppingItem> nextItems = new ArrayList<>(list.items.size());
+                for (ShoppingItem item : list.items) {
+                    if (item.id == itemId) {
+                        nextItems.add(new ShoppingItem(item.id, newName, newDesc, item.category, item.completed));
+                    } else {
+                        nextItems.add(item);
+                    }
+                }
+                updated.add(new ShoppingList(list.id, list.name, nextItems));
             }
         }
         shoppingLists = updated;

@@ -3,6 +3,7 @@ package de.homelab.kiosksatellite.kitchenowl.ui;
 
 import android.content.Context;
 import android.graphics.Color;
+import android.graphics.Paint;
 import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.View;
@@ -16,28 +17,44 @@ import me.jxl.kiosk.plugins.KsTheme;
 import me.jxl.kiosk.plugins.OverlayFactory;
 
 /**
- * Native scrollable shopping list overlay allowing 1-tap check-off for lists with more than 10 items.
+ * Native scrollable shopping list overlay:
+ * - Single tap on open item opens EditItemOverlay
+ * - Double tap on open item checks it off (moves crossed-out to bottom or hides it)
+ * - Tap on crossed-out item restores (Undo) it immediately
  */
 public final class ShoppingListOverlay implements OverlayFactory {
 
-    public interface CheckOffCallback {
-        void onCheckOff(int itemId);
+    public interface ItemActionCallback {
+        void onEdit(ShoppingItem item);
+        void onCheckOff(ShoppingItem item);
+        void onRestore(ShoppingItem item);
     }
 
+    private static final long DOUBLE_TAP_WINDOW_MS = 280L;
+
     private final String listName;
-    private final List<ShoppingItem> items;
-    private final CheckOffCallback onCheckOff;
+    private final List<ShoppingItem> openItems;
+    private final List<ShoppingItem> recentCompleted;
+    private final boolean hideCompleted;
+    private final ItemActionCallback callback;
     private final Runnable onClose;
+
+    private int pendingTapItemId = -1;
+    private Runnable pendingEditRunnable = null;
 
     public ShoppingListOverlay(
         String listName,
-        List<ShoppingItem> items,
-        CheckOffCallback onCheckOff,
+        List<ShoppingItem> openItems,
+        List<ShoppingItem> recentCompleted,
+        boolean hideCompleted,
+        ItemActionCallback callback,
         Runnable onClose
     ) {
         this.listName = listName != null ? listName : "Einkaufsliste";
-        this.items = new ArrayList<>(items);
-        this.onCheckOff = onCheckOff;
+        this.openItems = new ArrayList<>(openItems);
+        this.recentCompleted = new ArrayList<>(recentCompleted);
+        this.hideCompleted = hideCompleted;
+        this.callback = callback;
         this.onClose = onClose;
     }
 
@@ -53,7 +70,7 @@ public final class ShoppingListOverlay implements OverlayFactory {
         header.setGravity(Gravity.CENTER_VERTICAL);
 
         final TextView title = new TextView(context);
-        title.setText(listName + " (" + items.size() + ")");
+        title.setText(listName + " (" + openItems.size() + ")");
         theme.styleText(title, 18f, 700, "onSurface");
         LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         header.addView(title, titleLp);
@@ -68,7 +85,7 @@ public final class ShoppingListOverlay implements OverlayFactory {
         root.addView(header);
 
         TextView hint = new TextView(context);
-        hint.setText("Tippe auf einen Artikel, um ihn sofort in KitchenOwl abzuhaken.");
+        hint.setText("1\u00D7 Tippen: Bearbeiten  \u00B7  2\u00D7 Tippen: Abhaken  \u00B7  Erledigte: Undo");
         theme.styleText(hint, 12f, 400, "onSurfaceVariant");
         hint.setPadding(0, theme.px(4), 0, theme.px(10));
         root.addView(hint);
@@ -97,19 +114,20 @@ public final class ShoppingListOverlay implements OverlayFactory {
         final TextView titleView
     ) {
         container.removeAllViews();
-        titleView.setText(listName + " (" + items.size() + ")");
+        titleView.setText(listName + " (" + openItems.size() + ")");
 
-        if (items.isEmpty()) {
+        boolean showCompleted = !hideCompleted && !recentCompleted.isEmpty();
+        if (openItems.isEmpty() && !showCompleted) {
             TextView empty = new TextView(context);
-            empty.setText("Alle Artikel abgehakt.");
+            empty.setText("Keine offenen Artikel auf dieser Liste.");
             theme.styleText(empty, 14f, 400, "onSurfaceVariant");
             empty.setPadding(theme.px(8), theme.px(16), theme.px(8), theme.px(16));
             container.addView(empty);
             return;
         }
 
-        for (final ShoppingItem item : new ArrayList<>(items)) {
-            LinearLayout row = new LinearLayout(context);
+        for (final ShoppingItem item : new ArrayList<>(openItems)) {
+            final LinearLayout row = new LinearLayout(context);
             row.setOrientation(LinearLayout.VERTICAL);
             GradientDrawable rowBg = new GradientDrawable();
             rowBg.setColor(safeColor(theme, "surfaceContainerHighest", Color.DKGRAY));
@@ -135,9 +153,31 @@ public final class ShoppingListOverlay implements OverlayFactory {
             row.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
-                    items.remove(item);
-                    renderItems(context, theme, container, titleView);
-                    onCheckOff.onCheckOff(item.id);
+                    if (pendingTapItemId == item.id && pendingEditRunnable != null) {
+                        v.removeCallbacks(pendingEditRunnable);
+                        pendingTapItemId = -1;
+                        pendingEditRunnable = null;
+                        openItems.remove(item);
+                        if (!hideCompleted) {
+                            recentCompleted.add(0, new ShoppingItem(item.id, item.name, item.description, item.category, true));
+                        }
+                        renderItems(context, theme, container, titleView);
+                        callback.onCheckOff(item);
+                    } else {
+                        if (pendingEditRunnable != null) {
+                            v.removeCallbacks(pendingEditRunnable);
+                        }
+                        pendingTapItemId = item.id;
+                        pendingEditRunnable = new Runnable() {
+                            @Override
+                            public void run() {
+                                pendingTapItemId = -1;
+                                pendingEditRunnable = null;
+                                callback.onEdit(item);
+                            }
+                        };
+                        v.postDelayed(pendingEditRunnable, DOUBLE_TAP_WINDOW_MS);
+                    }
                 }
             });
 
@@ -147,6 +187,53 @@ public final class ShoppingListOverlay implements OverlayFactory {
             );
             lp.bottomMargin = theme.px(8);
             container.addView(row, lp);
+        }
+
+        if (showCompleted) {
+            TextView dividerLabel = new TextView(context);
+            dividerLabel.setText("Kürzlich abgehakt (Tippen zum Wiederherstellen)");
+            theme.styleText(dividerLabel, 11f, 600, "onSurfaceVariant");
+            dividerLabel.setPadding(theme.px(4), theme.px(8), theme.px(4), theme.px(6));
+            container.addView(dividerLabel);
+
+            for (final ShoppingItem item : new ArrayList<>(recentCompleted)) {
+                LinearLayout row = new LinearLayout(context);
+                row.setOrientation(LinearLayout.VERTICAL);
+                row.setAlpha(0.65f);
+                GradientDrawable rowBg = new GradientDrawable();
+                rowBg.setColor(safeColor(theme, "surfaceContainerHighest", Color.DKGRAY));
+                rowBg.setCornerRadius(theme.px(theme.radiusRow()));
+                row.setBackground(rowBg);
+                row.setPadding(theme.px(14), theme.px(10), theme.px(14), theme.px(10));
+
+                TextView nameView = new TextView(context);
+                nameView.setText("\u2713  " + item.name);
+                nameView.setPaintFlags(nameView.getPaintFlags() | Paint.STRIKE_THRU_TEXT_FLAG);
+                theme.styleText(nameView, 15f, 500, "onSurfaceVariant");
+                row.addView(nameView);
+
+                TextView subView = new TextView(context);
+                subView.setText("Abgehakt \u00B7 Tippen für Undo");
+                theme.styleText(subView, 11f, 400, "onSurfaceVariant");
+                row.addView(subView);
+
+                row.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        recentCompleted.remove(item);
+                        openItems.add(new ShoppingItem(item.id, item.name, item.description, item.category, false));
+                        renderItems(context, theme, container, titleView);
+                        callback.onRestore(item);
+                    }
+                });
+
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                );
+                lp.bottomMargin = theme.px(8);
+                container.addView(row, lp);
+            }
         }
     }
 

@@ -115,6 +115,66 @@ public final class KitchenOwlApiClient {
         executeAuthorized("DELETE", "/api/shoppinglist/" + shoppingListId + "/item", payload.toString());
     }
 
+    /**
+     * Restores (Undo) a previously checked-off item back onto the KitchenOwl shopping list,
+     * preserving its item ID, category, and description.
+     */
+    public void restoreItem(int shoppingListId, ShoppingItem item) throws IOException {
+        if (item == null) return;
+        if (item.id > 0) {
+            try {
+                JSONObject payload = new JSONObject();
+                payload.put("description", item.description != null ? item.description : "");
+                executeAuthorized("POST", "/api/shoppinglist/" + shoppingListId + "/item/" + item.id, payload.toString());
+                return;
+            } catch (Exception ignored) {
+                // Fall back to add-item-by-name if item ID was deleted externally
+            }
+        }
+        addItemByName(shoppingListId, item.name, item.description);
+    }
+
+    /**
+     * Updates an item's description (quantity/note) on the active shopping list and optionally
+     * renames the item in KitchenOwl (falling back to remove + add if target name already exists).
+     */
+    public void updateItem(int shoppingListId, ShoppingItem oldItem, String newName, String newDescription) throws IOException {
+        String cleanName = newName != null ? newName.trim() : "";
+        String cleanDesc = newDescription != null ? newDescription.trim() : "";
+        if (cleanName.isEmpty()) {
+            throw new IOException("Artikelname darf nicht leer sein.");
+        }
+
+        // Always persist description on the shopping list entry first
+        try {
+            JSONObject descPayload = new JSONObject();
+            descPayload.put("description", cleanDesc);
+            executeAuthorized("POST", "/api/shoppinglist/" + shoppingListId + "/item/" + oldItem.id, descPayload.toString());
+        } catch (Exception e) {
+            throw new IOException("Menge/Hinweis konnte nicht gespeichert werden: " + e.getMessage(), e);
+        }
+
+        // If the name also changed, update the household item or swap to existing item by name
+        if (!cleanName.equals(oldItem.name)) {
+            boolean renamed = false;
+            try {
+                JSONObject namePayload = new JSONObject();
+                namePayload.put("name", cleanName);
+                String body = executeAuthorized("POST", "/api/item/" + oldItem.id, namePayload.toString());
+                JSONObject updatedObj = new JSONObject(body);
+                String returnedName = safeString(updatedObj, "name", "");
+                renamed = cleanName.equals(returnedName);
+            } catch (Exception ignored) {
+                renamed = false;
+            }
+
+            if (!renamed) {
+                removeItem(shoppingListId, oldItem.id);
+                addItemByName(shoppingListId, cleanName, cleanDesc);
+            }
+        }
+    }
+
     public List<RecipeDetail> fetchRecipes(int householdId) throws IOException {
         String body = executeAuthorized("GET", "/api/household/" + householdId + "/recipe", null);
         List<RecipeDetail> recipes = new ArrayList<>();
