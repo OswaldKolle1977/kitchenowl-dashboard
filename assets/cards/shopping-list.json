@@ -134,7 +134,7 @@
     },
     {
       "type": "box",
-      "visible": "=(data.shopping.error ?? \"\") == \"\" && len(data.shopping.items ?? []) == 0",
+      "visible": "=(data.shopping.error ?? \"\") == \"\" && (data.shopping.itemCount ?? 0) == 0",
       "radius": 12,
       "padding": [
         16,

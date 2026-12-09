@@ -379,6 +379,7 @@ public final class KitchenOwlPlugin implements KioskPlugin {
         card.put("listName", active != null ? active.name : "Einkaufsliste");
         card.put("listCount", shoppingLists.size());
         card.put("openCount", openCount);
+        card.put("itemCount", itemRows.size());
         card.put("quickAddEnabled", enableQuickAdd);
         card.put("subtitle", openCount == 1 ? "1 offener Artikel" : (openCount + " offene Artikel"));
         card.put("error", errorMessage != null ? errorMessage : "");

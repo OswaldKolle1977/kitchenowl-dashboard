@@ -113,7 +113,7 @@
     },
     {
       "type": "box",
-      "visible": "=(data.recipes.error ?? \"\") == \"\" && len(data.recipes.items ?? []) == 0",
+      "visible": "=(data.recipes.error ?? \"\") == \"\" && (data.recipes.count ?? 0) == 0",
       "radius": 12,
       "padding": [
         16,

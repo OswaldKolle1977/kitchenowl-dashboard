@@ -3,9 +3,9 @@
   "apiVersion": 1,
   "id": "kitchenowl-dashboard",
   "name": "KitchenOwl Dashboard",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "minAndroidSdk": 24,
-  "minAppVersion": "2026.12.10",
+  "minAppVersion": "2026.12.3",
   "entryClass": "de.homelab.kiosksatellite.kitchenowl.KitchenOwlPlugin",
   "description": "Zwei native Kiosk-Satellite-Dashboard-Karten für selbst gehostete KitchenOwl-Instanzen: interaktive Einkaufsliste (Abhaken, Listenwechsel & Schnelleingabe) sowie Rezeptkarte (Suche, Detailansicht, Portionsskalierung & Zutaten-Übernahme).",
   "author": "HomeLab User",
@@ -154,7 +154,7 @@
         "template": "cards/shopping-list.json",
         "size": {
           "columns": 6,
-          "rows": "auto"
+          "rows": 6
         }
       },
       {
@@ -166,7 +166,7 @@
         "template": "cards/recipes.json",
         "size": {
           "columns": 6,
-          "rows": "auto"
+          "rows": 6
         }
       }
     ]
