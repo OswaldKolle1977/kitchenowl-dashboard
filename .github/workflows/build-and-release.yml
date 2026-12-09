@@ -5,16 +5,13 @@ on:
     branches:
       - main
       - master
-    tags:
-      - "v*"
-  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  build:
+  build-and-release:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout plugin repository
@@ -35,23 +32,17 @@ jobs:
       - name: Fetch official Kiosk Satellite SDK 1 & build tool
         run: git clone --depth 1 https://github.com/jxlarrea/kiosk-satellite-plugins.git .ks-sdk
 
-      - name: Resolve package version
+      - name: Read plugin version from manifest
         id: meta
         run: |
-          BASE_VERSION=$(python3 -c "import json; print(json.load(open('kiosk-satellite-plugin.json'))['version'])")
-          if [[ "${GITHUB_REF_TYPE}" == "tag" && "${GITHUB_REF_NAME}" == v* ]]; then
-            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-            echo "is_release=true" >> "$GITHUB_OUTPUT"
-          else
-            SHORT_SHA=$(git rev-parse --short HEAD)
-            echo "version=${BASE_VERSION}-dev.${SHORT_SHA}" >> "$GITHUB_OUTPUT"
-            echo "is_release=false" >> "$GITHUB_OUTPUT"
-          fi
+          VERSION=$(python3 -c "import json; print(json.load(open('kiosk-satellite-plugin.json'))['version'])")
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Compile Java 8 + Android DEX (plugin.jar) & build Kiosk Satellite ZIP
         run: python3 .ks-sdk/tools/build.py . --android-platform 35 --version "${{ steps.meta.outputs.version }}"
 
-      - name: Upload compiled plugin artifacts (every push)
+      - name: Upload compiled plugin artifacts
         uses: actions/upload-artifact@v4
         with:
           name: kitchenowl-dashboard-${{ steps.meta.outputs.version }}
@@ -60,10 +51,19 @@ jobs:
             dist/*.zip.sha256
             dist/kiosk-satellite-plugin.json
 
-      - name: Publish GitHub Release on version tags
-        if: steps.meta.outputs.is_release == 'true'
+      - name: Point release tag to current commit
+        run: |
+          git tag -f "${{ steps.meta.outputs.tag }}" HEAD
+          git push -f origin "refs/tags/${{ steps.meta.outputs.tag }}"
+
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: ${{ steps.meta.outputs.tag }}
+          draft: false
+          prerelease: false
+          make_latest: "true"
           files: |
             dist/*.zip
             dist/*.zip.sha256
