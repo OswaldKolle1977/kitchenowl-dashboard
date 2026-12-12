@@ -6,9 +6,12 @@ import de.homelab.kiosksatellite.kitchenowl.api.KitchenOwlAuthManager;
 import de.homelab.kiosksatellite.kitchenowl.model.KitchenOwlModels.RecipeDetail;
 import de.homelab.kiosksatellite.kitchenowl.model.KitchenOwlModels.ShoppingItem;
 import de.homelab.kiosksatellite.kitchenowl.model.KitchenOwlModels.ShoppingList;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import de.homelab.kiosksatellite.kitchenowl.ui.EditItemOverlay;
 import de.homelab.kiosksatellite.kitchenowl.ui.QuickAddOverlay;
 import de.homelab.kiosksatellite.kitchenowl.ui.RecipeDetailOverlay;
+import de.homelab.kiosksatellite.kitchenowl.ui.RecipePhotoOverlay;
 import de.homelab.kiosksatellite.kitchenowl.ui.RecipeSearchOverlay;
 import de.homelab.kiosksatellite.kitchenowl.ui.ShoppingListOverlay;
 import java.util.ArrayList;
@@ -40,6 +43,7 @@ public final class KitchenOwlPlugin implements KioskPlugin {
     private static final String OVERLAY_EDIT_ITEM = "ko_edit_item";
     private static final String OVERLAY_SHOPPING_LIST = "ko_shopping_list";
     private static final String OVERLAY_RECIPE_DETAIL = "ko_recipe_detail";
+    private static final String OVERLAY_RECIPE_PHOTO = "ko_recipe_photo";
     private static final String OVERLAY_RECIPE_SEARCH = "ko_recipe_search";
     private static final int MAX_CARD_ITEMS = 6;
     private static final int MAX_CARD_RECIPES = 3;
@@ -440,6 +444,7 @@ public final class KitchenOwlPlugin implements KioskPlugin {
                 host.hideOverlay(OVERLAY_QUICK_ADD);
                 host.hideOverlay(OVERLAY_EDIT_ITEM);
                 host.hideOverlay(OVERLAY_SHOPPING_LIST);
+                host.hideOverlay(OVERLAY_RECIPE_PHOTO);
                 host.hideOverlay(OVERLAY_RECIPE_DETAIL);
                 host.hideOverlay(OVERLAY_RECIPE_SEARCH);
                 host.removeCardData("shopping");
@@ -464,8 +469,16 @@ public final class KitchenOwlPlugin implements KioskPlugin {
                 }
                 if (detail == null || host == null) return;
                 final RecipeDetail resolved = detail;
+
+                Bitmap decodedPhoto = null;
+                if (!resolved.photo.isEmpty()) {
+                    byte[] photoBytes = api.fetchPhotoBytes(resolved.photo);
+                    decodedPhoto = decodeScaledBitmap(photoBytes, 1600);
+                }
+                final Bitmap photoBitmap = decodedPhoto;
+
                 OverlaySpec spec = OverlaySpec.at(OverlaySpec.CENTER)
-                    .size(720, 620)
+                    .size(780, OverlaySpec.FILL)
                     .inset(24)
                     .closeOnOutsideTouch(true)
                     .closeOnBack(true)
@@ -473,11 +486,13 @@ public final class KitchenOwlPlugin implements KioskPlugin {
                     .exit(OverlaySpec.FADE);
                 host.showOverlay(OVERLAY_RECIPE_DETAIL, spec, new RecipeDetailOverlay(
                     resolved,
+                    photoBitmap,
                     enablePortionScaler,
                     enableAddIngredientsToList,
                     new RecipeDetailOverlay.AddIngredientsCallback() {
                         @Override
                         public void onAddIngredients(final List<String[]> pairs) {
+                            host.hideOverlay(OVERLAY_RECIPE_PHOTO);
                             host.hideOverlay(OVERLAY_RECIPE_DETAIL);
                             submitAsync(new Runnable() {
                                 @Override
@@ -502,12 +517,56 @@ public final class KitchenOwlPlugin implements KioskPlugin {
                             });
                         }
                     },
+                    photoBitmap != null ? new Runnable() {
+                        @Override
+                        public void run() {
+                            if (host == null) return;
+                            OverlaySpec fullSpec = OverlaySpec.fullScreen()
+                                .closeOnBack(true)
+                                .enter(OverlaySpec.FADE)
+                                .exit(OverlaySpec.FADE);
+                            host.showOverlay(OVERLAY_RECIPE_PHOTO, fullSpec, new RecipePhotoOverlay(
+                                resolved.name,
+                                photoBitmap,
+                                new Runnable() {
+                                    @Override public void run() { host.hideOverlay(OVERLAY_RECIPE_PHOTO); }
+                                }
+                            ));
+                        }
+                    } : null,
                     new Runnable() {
-                        @Override public void run() { host.hideOverlay(OVERLAY_RECIPE_DETAIL); }
+                        @Override
+                        public void run() {
+                            host.hideOverlay(OVERLAY_RECIPE_PHOTO);
+                            host.hideOverlay(OVERLAY_RECIPE_DETAIL);
+                        }
                     }
                 ));
             }
         });
+    }
+
+    private static Bitmap decodeScaledBitmap(byte[] bytes, int maxEdgePx) {
+        if (bytes == null || bytes.length == 0) return null;
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
+            int width = bounds.outWidth;
+            int height = bounds.outHeight;
+            if (width <= 0 || height <= 0) return null;
+
+            int inSampleSize = 1;
+            int longest = Math.max(width, height);
+            while ((longest / inSampleSize) > maxEdgePx) {
+                inSampleSize *= 2;
+            }
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = inSampleSize;
+            return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     private void applySettings(Map<String, Object> settings) {

@@ -209,24 +209,104 @@ public final class KitchenOwlApiClient {
         }
     }
 
+    /**
+     * Downloads recipe photo bytes from KitchenOwl (/api/upload/{photo} or full URL),
+     * sending the Bearer token and retrying once on HTTP 401.
+     */
+    public byte[] fetchPhotoBytes(String photo) {
+        if (photo == null || photo.trim().isEmpty()) return null;
+        String clean = photo.trim();
+        String targetUrl;
+        if (clean.startsWith("http://") || clean.startsWith("https://")) {
+            targetUrl = clean;
+        } else {
+            String stripped = clean.startsWith("/") ? clean.substring(1) : clean;
+            if (stripped.startsWith("api/")) {
+                targetUrl = auth.getBaseUrl() + "/" + stripped;
+            } else {
+                targetUrl = auth.getBaseUrl() + "/api/upload/" + stripped;
+            }
+        }
+        try {
+            String token = auth.getValidAccessToken();
+            byte[] first = downloadBytes(targetUrl, token);
+            if (first != null) return first;
+            String fresh = auth.forceReauthenticate();
+            return downloadBytes(targetUrl, fresh);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private byte[] downloadBytes(String targetUrl, String token) throws IOException {
+        URL url = new URL(targetUrl);
+        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+        conn.setRequestMethod("GET");
+        conn.setInstanceFollowRedirects(true);
+        conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+        conn.setReadTimeout(READ_TIMEOUT_MS);
+        if (token != null && !token.isEmpty()) {
+            conn.setRequestProperty("Authorization", "Bearer " + token);
+        }
+        try {
+            int status = conn.getResponseCode();
+            if (status < 200 || status >= 300) {
+                return null;
+            }
+            InputStream in = conn.getInputStream();
+            if (in == null) return null;
+            try {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                int n;
+                int total = 0;
+                final int maxBytes = 6 * 1024 * 1024;
+                while ((n = in.read(buf)) != -1) {
+                    total += n;
+                    if (total > maxBytes) {
+                        return null;
+                    }
+                    out.write(buf, 0, n);
+                }
+                return out.toByteArray();
+            } finally {
+                in.close();
+            }
+        } finally {
+            conn.disconnect();
+        }
+    }
+
     private RecipeDetail parseRecipe(JSONObject obj) {
         int id = obj.optInt("id", 0);
         String name = safeString(obj, "name", "Rezept");
         String description = safeString(obj, "description", "");
+        String photo = safeString(obj, "photo", "");
+        String source = safeString(obj, "source", "");
+        int time = obj.optInt("time", 0);
         int prep = obj.optInt("prep_time", 0);
         int cook = obj.optInt("cook_time", 0);
         int yields = Math.max(1, obj.optInt("yields", 2));
 
         String category = "Rezept";
+        List<String> tagList = new ArrayList<>();
         JSONArray tags = obj.optJSONArray("tags");
-        if (tags != null && tags.length() > 0) {
-            JSONObject firstTag = tags.optJSONObject(0);
-            if (firstTag != null) {
-                String tagName = safeString(firstTag, "name", "");
-                if (!tagName.isEmpty()) category = tagName;
-            } else {
-                String rawTag = tags.optString(0, "");
-                if (!rawTag.isEmpty() && !"null".equals(rawTag)) category = rawTag;
+        if (tags != null) {
+            for (int i = 0; i < tags.length(); i++) {
+                JSONObject tagObj = tags.optJSONObject(i);
+                String tagName = "";
+                if (tagObj != null) {
+                    tagName = safeString(tagObj, "name", "");
+                } else {
+                    String rawTag = tags.optString(i, "");
+                    if (!rawTag.isEmpty() && !"null".equals(rawTag)) tagName = rawTag.trim();
+                }
+                if (!tagName.isEmpty()) {
+                    tagList.add(tagName);
+                }
+            }
+            if (!tagList.isEmpty()) {
+                category = tagList.get(0);
             }
         }
 
@@ -239,30 +319,31 @@ public final class KitchenOwlApiClient {
                 String ingName = safeString(itemObj, "name", "");
                 if (ingName.isEmpty()) continue;
                 String ingDesc = safeString(itemObj, "description", "");
-                ingredients.add(parseIngredient(ingName, ingDesc));
+                boolean optional = itemObj.optBoolean("optional", false);
+                ingredients.add(parseIngredient(ingName, ingDesc, optional));
             }
         }
 
         List<String> steps = parseSteps(description);
-        return new RecipeDetail(id, name, description, category, prep, cook, yields, ingredients, steps);
+        return new RecipeDetail(id, name, description, photo, source, category, tagList, time, prep, cook, yields, ingredients, steps);
     }
 
-    private static RecipeIngredient parseIngredient(String name, String description) {
+    private static RecipeIngredient parseIngredient(String name, String description, boolean optional) {
         String trimmed = description != null ? description.trim() : "";
         if (trimmed.isEmpty()) {
-            return new RecipeIngredient(name, "", null, "");
+            return new RecipeIngredient(name, "", null, "", optional);
         }
         Matcher matcher = AMOUNT_PATTERN.matcher(trimmed);
         if (matcher.matches()) {
             try {
                 double amount = Double.parseDouble(matcher.group(1).replace(',', '.'));
                 String unit = matcher.group(2) != null ? matcher.group(2).trim() : "";
-                return new RecipeIngredient(name, trimmed, Double.valueOf(amount), unit);
+                return new RecipeIngredient(name, trimmed, Double.valueOf(amount), unit, optional);
             } catch (NumberFormatException ignored) {
                 // Keep unparsed text description
             }
         }
-        return new RecipeIngredient(name, trimmed, null, "");
+        return new RecipeIngredient(name, trimmed, null, "", optional);
     }
 
     private static List<String> parseSteps(String markdown) {

@@ -48,12 +48,14 @@ public final class KitchenOwlModels {
         public final String description;
         public final Double parsedAmount;
         public final String parsedUnit;
+        public final boolean optional;
 
-        public RecipeIngredient(String name, String description, Double parsedAmount, String parsedUnit) {
+        public RecipeIngredient(String name, String description, Double parsedAmount, String parsedUnit, boolean optional) {
             this.name = name != null ? name : "";
             this.description = description != null ? description : "";
             this.parsedAmount = parsedAmount;
             this.parsedUnit = parsedUnit != null ? parsedUnit : "";
+            this.optional = optional;
         }
 
         public String formattedForPortions(int baseYields, int targetYields) {
@@ -72,7 +74,11 @@ public final class KitchenOwlModels {
         public final int id;
         public final String name;
         public final String description;
+        public final String photo;
+        public final String source;
         public final String category;
+        public final List<String> tags;
+        public final int timeMinutes;
         public final int prepMinutes;
         public final int cookMinutes;
         public final int yields;
@@ -83,7 +89,11 @@ public final class KitchenOwlModels {
             int id,
             String name,
             String description,
+            String photo,
+            String source,
             String category,
+            List<String> tags,
+            int timeMinutes,
             int prepMinutes,
             int cookMinutes,
             int yields,
@@ -93,7 +103,13 @@ public final class KitchenOwlModels {
             this.id = id;
             this.name = name != null ? name : "Rezept";
             this.description = description != null ? description : "";
+            this.photo = photo != null ? photo.trim() : "";
+            this.source = source != null ? source.trim() : "";
             this.category = category != null && !category.trim().isEmpty() ? category.trim() : "Allgemein";
+            this.tags = tags != null
+                ? Collections.unmodifiableList(new ArrayList<>(tags))
+                : Collections.<String>emptyList();
+            this.timeMinutes = Math.max(0, timeMinutes);
             this.prepMinutes = Math.max(0, prepMinutes);
             this.cookMinutes = Math.max(0, cookMinutes);
             this.yields = Math.max(1, yields);
@@ -106,7 +122,7 @@ public final class KitchenOwlModels {
         }
 
         public int totalMinutes() {
-            return prepMinutes + cookMinutes;
+            return timeMinutes > 0 ? timeMinutes : (prepMinutes + cookMinutes);
         }
     }
 
