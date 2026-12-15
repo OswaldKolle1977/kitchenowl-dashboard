@@ -36,7 +36,9 @@ public final class ShoppingListOverlay implements OverlayFactory {
     private final List<ShoppingItem> openItems;
     private final List<ShoppingItem> recentCompleted;
     private final boolean hideCompleted;
+    private final boolean groupByCategory;
     private final ItemActionCallback callback;
+    private final Runnable onQuickAdd;
     private final Runnable onClose;
 
     private int pendingTapItemId = -1;
@@ -47,14 +49,18 @@ public final class ShoppingListOverlay implements OverlayFactory {
         List<ShoppingItem> openItems,
         List<ShoppingItem> recentCompleted,
         boolean hideCompleted,
+        boolean groupByCategory,
         ItemActionCallback callback,
+        Runnable onQuickAdd,
         Runnable onClose
     ) {
         this.listName = listName != null ? listName : "Einkaufsliste";
         this.openItems = new ArrayList<>(openItems);
         this.recentCompleted = new ArrayList<>(recentCompleted);
         this.hideCompleted = hideCompleted;
+        this.groupByCategory = groupByCategory;
         this.callback = callback;
+        this.onQuickAdd = onQuickAdd;
         this.onClose = onClose;
     }
 
@@ -75,6 +81,21 @@ public final class ShoppingListOverlay implements OverlayFactory {
         LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         header.addView(title, titleLp);
 
+        if (onQuickAdd != null) {
+            TextView addBtn = new TextView(context);
+            addBtn.setText("+ Neu");
+            theme.stylePill(addBtn, true);
+            addBtn.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { onQuickAdd.run(); }
+            });
+            LinearLayout.LayoutParams addLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            );
+            addLp.rightMargin = theme.px(8);
+            header.addView(addBtn, addLp);
+        }
+
         TextView closeBtn = new TextView(context);
         closeBtn.setText("Schließen");
         theme.stylePill(closeBtn, false);
@@ -91,6 +112,7 @@ public final class ShoppingListOverlay implements OverlayFactory {
         root.addView(hint);
 
         ScrollView scroll = new ScrollView(context);
+        scroll.setVerticalScrollBarEnabled(true);
         final LinearLayout listContainer = new LinearLayout(context);
         listContainer.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(listContainer, new ScrollView.LayoutParams(
@@ -126,7 +148,18 @@ public final class ShoppingListOverlay implements OverlayFactory {
             return;
         }
 
+        String lastCategory = null;
         for (final ShoppingItem item : new ArrayList<>(openItems)) {
+            if (groupByCategory && item.category != null && !item.category.isEmpty()
+                && !item.category.equalsIgnoreCase(lastCategory)) {
+                lastCategory = item.category;
+                TextView catHeader = new TextView(context);
+                catHeader.setText(lastCategory);
+                theme.styleText(catHeader, 12f, 700, "primary");
+                catHeader.setPadding(theme.px(4), theme.px(6), theme.px(4), theme.px(4));
+                container.addView(catHeader);
+            }
+
             final LinearLayout row = new LinearLayout(context);
             row.setOrientation(LinearLayout.VERTICAL);
             GradientDrawable rowBg = new GradientDrawable();

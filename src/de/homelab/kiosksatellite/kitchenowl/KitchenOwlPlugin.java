@@ -45,7 +45,7 @@ public final class KitchenOwlPlugin implements KioskPlugin {
     private static final String OVERLAY_RECIPE_DETAIL = "ko_recipe_detail";
     private static final String OVERLAY_RECIPE_PHOTO = "ko_recipe_photo";
     private static final String OVERLAY_RECIPE_SEARCH = "ko_recipe_search";
-    private static final int MAX_CARD_ITEMS = 6;
+    private static final int MAX_CARD_ITEMS = 5;
     private static final int MAX_CARD_RECIPES = 3;
     private static final long RECENT_COMPLETED_TTL_MS = 5L * 60L * 1000L;
 
@@ -67,6 +67,7 @@ public final class KitchenOwlPlugin implements KioskPlugin {
 
     private volatile List<ShoppingList> shoppingLists = Collections.emptyList();
     private volatile int activeListIndex = 0;
+    private volatile int shoppingScrollOffset = 0;
     private volatile List<DisplayedSlotItem> displayedShoppingSlots = Collections.emptyList();
     private volatile List<Integer> displayedRecipeIds = Collections.emptyList();
     private final Map<Integer, List<CompletedRecord>> recentlyCompletedByList = new HashMap<>();
@@ -128,49 +129,37 @@ public final class KitchenOwlPlugin implements KioskPlugin {
             List<ShoppingList> current = shoppingLists;
             if (current.size() > 1) {
                 activeListIndex = (activeListIndex + 1) % current.size();
+                shoppingScrollOffset = 0;
                 publishShoppingCard(null);
             }
             return;
         }
 
-        if ("openQuickAdd".equals(command)) {
-            if (!enableQuickAdd) return;
-            final ShoppingList activeList = getActiveShoppingList();
-            if (activeList == null) {
-                host.status("Keine Einkaufsliste geladen.", true);
-                return;
+        if ("scrollUp".equals(command)) {
+            if (shoppingScrollOffset > 0) {
+                shoppingScrollOffset = Math.max(0, shoppingScrollOffset - MAX_CARD_ITEMS);
+                publishShoppingCard(null);
             }
-            OverlaySpec spec = OverlaySpec.at(OverlaySpec.CENTER)
-                .size(520, OverlaySpec.WRAP)
-                .inset(24)
-                .closeOnOutsideTouch(true)
-                .closeOnBack(true)
-                .enter(OverlaySpec.SCALE)
-                .exit(OverlaySpec.FADE);
-            host.showOverlay(OVERLAY_QUICK_ADD, spec, new QuickAddOverlay(
-                activeList.name,
-                new QuickAddOverlay.SubmitCallback() {
-                    @Override
-                    public void onSubmit(final String itemName, final String description) {
-                        host.hideOverlay(OVERLAY_QUICK_ADD);
-                        submitAsync(new Runnable() {
-                            @Override
-                            public void run() {
-                                try {
-                                    api.addItemByName(activeList.id, itemName, description);
-                                    host.status("Hinzugefügt: " + itemName, false);
-                                    syncAll();
-                                } catch (Exception e) {
-                                    host.status("Konnte Artikel nicht hinzufügen: " + e.getMessage(), true);
-                                }
-                            }
-                        });
-                    }
-                },
-                new Runnable() {
-                    @Override public void run() { host.hideOverlay(OVERLAY_QUICK_ADD); }
+            return;
+        }
+
+        if ("scrollDown".equals(command)) {
+            ShoppingList active = getActiveShoppingList();
+            if (active != null) {
+                int openSize = getSortedOpenShoppingItems(active).size();
+                int recentSize = hideCompleted ? 0 : getActiveRecentCompleted(active).size();
+                int total = openSize + recentSize;
+                int maxOffset = Math.max(0, total - MAX_CARD_ITEMS);
+                if (shoppingScrollOffset < maxOffset) {
+                    shoppingScrollOffset = Math.min(maxOffset, shoppingScrollOffset + MAX_CARD_ITEMS);
+                    publishShoppingCard(null);
                 }
-            ));
+            }
+            return;
+        }
+
+        if ("openQuickAdd".equals(command)) {
+            openQuickAddOverlay();
             return;
         }
 
@@ -183,7 +172,7 @@ public final class KitchenOwlPlugin implements KioskPlugin {
             List<ShoppingItem> openItems = getSortedOpenShoppingItems(activeList);
             List<ShoppingItem> recentItems = getActiveRecentCompleted(activeList);
             OverlaySpec spec = OverlaySpec.at(OverlaySpec.CENTER)
-                .size(640, 580)
+                .size(640, OverlaySpec.FILL)
                 .inset(24)
                 .closeOnOutsideTouch(true)
                 .closeOnBack(true)
@@ -194,6 +183,7 @@ public final class KitchenOwlPlugin implements KioskPlugin {
                 openItems,
                 recentItems,
                 hideCompleted,
+                groupByCategory,
                 new ShoppingListOverlay.ItemActionCallback() {
                     @Override
                     public void onEdit(ShoppingItem item) {
@@ -211,6 +201,13 @@ public final class KitchenOwlPlugin implements KioskPlugin {
                         restoreShoppingItem(activeList.id, item);
                     }
                 },
+                enableQuickAdd ? new Runnable() {
+                    @Override
+                    public void run() {
+                        host.hideOverlay(OVERLAY_SHOPPING_LIST);
+                        openQuickAddOverlay();
+                    }
+                } : null,
                 new Runnable() {
                     @Override public void run() { host.hideOverlay(OVERLAY_SHOPPING_LIST); }
                 }
@@ -302,6 +299,46 @@ public final class KitchenOwlPlugin implements KioskPlugin {
             }
             return;
         }
+    }
+
+    private void openQuickAddOverlay() {
+        if (host == null || !enableQuickAdd) return;
+        final ShoppingList activeList = getActiveShoppingList();
+        if (activeList == null) {
+            host.status("Keine Einkaufsliste geladen.", true);
+            return;
+        }
+        OverlaySpec spec = OverlaySpec.at(OverlaySpec.CENTER)
+            .size(520, OverlaySpec.WRAP)
+            .inset(24)
+            .closeOnOutsideTouch(true)
+            .closeOnBack(true)
+            .enter(OverlaySpec.SCALE)
+            .exit(OverlaySpec.FADE);
+        host.showOverlay(OVERLAY_QUICK_ADD, spec, new QuickAddOverlay(
+            activeList.name,
+            new QuickAddOverlay.SubmitCallback() {
+                @Override
+                public void onSubmit(final String itemName, final String description) {
+                    host.hideOverlay(OVERLAY_QUICK_ADD);
+                    submitAsync(new Runnable() {
+                        @Override
+                        public void run() {
+                            try {
+                                api.addItemByName(activeList.id, itemName, description);
+                                host.status("Hinzugefügt: " + itemName, false);
+                                syncAll();
+                            } catch (Exception e) {
+                                host.status("Konnte Artikel nicht hinzufügen: " + e.getMessage(), true);
+                            }
+                        }
+                    });
+                }
+            },
+            new Runnable() {
+                @Override public void run() { host.hideOverlay(OVERLAY_QUICK_ADD); }
+            }
+        ));
     }
 
     private void openEditItemOverlay(final int listId, final ShoppingItem item) {
@@ -735,65 +772,78 @@ public final class KitchenOwlPlugin implements KioskPlugin {
         List<DisplayedSlotItem> slotItems = new ArrayList<>();
         int openCount = 0;
         int totalVisible = 0;
+        int startIndex = 0;
+
         if (active != null) {
             List<ShoppingItem> openItems = getSortedOpenShoppingItems(active);
             openCount = openItems.size();
             List<ShoppingItem> recentItems = hideCompleted
                 ? Collections.<ShoppingItem>emptyList()
                 : getActiveRecentCompleted(active);
-            totalVisible = openItems.size() + recentItems.size();
 
-            // Reserve up to 2 bottom slots for recently checked-off items so Undo stays visible on the card
-            int reservedForRecent = recentItems.isEmpty() ? 0 : Math.min(2, recentItems.size());
-            int maxOpenSlots = Math.max(1, MAX_CARD_ITEMS - reservedForRecent);
-            int openToShow = Math.min(openItems.size(), maxOpenSlots);
-            int remainingSlots = MAX_CARD_ITEMS - openToShow;
-            int recentToShow = Math.min(recentItems.size(), remainingSlots);
-
-            for (int i = 0; i < openToShow; i++) {
-                ShoppingItem item = openItems.get(i);
-                int slotIdx = itemRows.size();
-                slotItems.add(new DisplayedSlotItem(active.id, item, false));
-
-                Map<String, Object> row = new HashMap<>();
-                row.put("id", Integer.toString(item.id));
-                row.put("editUrl", "ks://plugin/" + PLUGIN_ID + "/edit" + slotIdx);
-                row.put("toggleUrl", "ks://plugin/" + PLUGIN_ID + "/toggle" + slotIdx);
-                row.put("name", item.name);
-                row.put("displayName", item.name);
-                row.put("completed", false);
-                String meta = !item.description.isEmpty()
-                    ? (item.description + " \u00B7 " + item.category)
-                    : item.category;
-                row.put("meta", meta);
-                itemRows.add(row);
+            List<DisplayedSlotItem> allEntries = new ArrayList<>(openItems.size() + recentItems.size());
+            for (ShoppingItem item : openItems) {
+                allEntries.add(new DisplayedSlotItem(active.id, item, false));
+            }
+            for (ShoppingItem item : recentItems) {
+                allEntries.add(new DisplayedSlotItem(active.id, item, true));
             }
 
-            for (int i = 0; i < recentToShow; i++) {
-                ShoppingItem item = recentItems.get(i);
+            totalVisible = allEntries.size();
+            int maxOffset = Math.max(0, totalVisible - MAX_CARD_ITEMS);
+            if (shoppingScrollOffset > maxOffset) {
+                shoppingScrollOffset = maxOffset;
+            }
+            if (shoppingScrollOffset < 0) {
+                shoppingScrollOffset = 0;
+            }
+            startIndex = shoppingScrollOffset;
+            int endIndex = Math.min(totalVisible, startIndex + MAX_CARD_ITEMS);
+
+            for (int i = startIndex; i < endIndex; i++) {
+                DisplayedSlotItem entry = allEntries.get(i);
                 int slotIdx = itemRows.size();
-                slotItems.add(new DisplayedSlotItem(active.id, item, true));
+                slotItems.add(entry);
 
                 Map<String, Object> row = new HashMap<>();
-                row.put("id", Integer.toString(item.id));
+                row.put("id", Integer.toString(entry.item.id));
                 row.put("editUrl", "ks://plugin/" + PLUGIN_ID + "/edit" + slotIdx);
                 row.put("toggleUrl", "ks://plugin/" + PLUGIN_ID + "/toggle" + slotIdx);
-                row.put("name", item.name);
-                row.put("displayName", strikeThrough(item.name));
-                row.put("completed", true);
-                row.put("meta", "Abgehakt \u00B7 Tippen für Undo");
+                row.put("name", entry.item.name);
+                if (entry.completed) {
+                    row.put("displayName", strikeThrough(entry.item.name));
+                    row.put("completed", true);
+                    row.put("meta", "Abgehakt \u00B7 Tippen für Undo");
+                } else {
+                    row.put("displayName", entry.item.name);
+                    row.put("completed", false);
+                    String meta = !entry.item.description.isEmpty()
+                        ? (entry.item.description + " \u00B7 " + entry.item.category)
+                        : entry.item.category;
+                    row.put("meta", meta);
+                }
                 itemRows.add(row);
             }
         }
         displayedShoppingSlots = slotItems;
 
-        boolean hasMore = totalVisible > itemRows.size();
+        boolean canScroll = totalVisible > MAX_CARD_ITEMS;
+        boolean canScrollUp = startIndex > 0;
+        boolean canScrollDown = (startIndex + itemRows.size()) < totalVisible;
+        String rangeLabel = totalVisible > 0
+            ? ((startIndex + 1) + "\u2013" + (startIndex + itemRows.size()) + " von " + totalVisible + " \u00B7 Alle")
+            : "Alle Artikel";
+
         Map<String, Object> card = new HashMap<>();
         card.put("listName", active != null ? active.name : "Einkaufsliste");
         card.put("listCount", shoppingLists.size());
         card.put("openCount", openCount);
         card.put("itemCount", itemRows.size());
-        card.put("hasMore", hasMore);
+        card.put("canScroll", canScroll);
+        card.put("canScrollUp", canScrollUp);
+        card.put("canScrollDown", canScrollDown);
+        card.put("rangeLabel", rangeLabel);
+        card.put("hasMore", canScroll);
         card.put("moreLabel", "Alle " + totalVisible + " Artikel öffnen");
         card.put("quickAddEnabled", enableQuickAdd);
         String countText = openCount == 1 ? "1 offen" : (openCount + " offen");

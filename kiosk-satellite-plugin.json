@@ -3,7 +3,7 @@
   "apiVersion": 1,
   "id": "kitchenowl-dashboard",
   "name": "KitchenOwl Dashboard",
-  "version": "1.0.8",
+  "version": "1.0.9",
   "minAndroidSdk": 24,
   "minAppVersion": "2026.12.3",
   "entryClass": "de.homelab.kiosksatellite.kitchenowl.KitchenOwlPlugin",
@@ -136,6 +136,14 @@
       "title": "Komplette Einkaufsliste öffnen"
     },
     {
+      "id": "scrollUp",
+      "title": "Einkaufsliste nach oben scrollen"
+    },
+    {
+      "id": "scrollDown",
+      "title": "Einkaufsliste nach unten scrollen"
+    },
+    {
       "id": "openRecipeSearch",
       "title": "Rezepte durchsuchen"
     },
@@ -160,10 +168,6 @@
       "title": "Einkaufsartikel 5 abhaken/Undo"
     },
     {
-      "id": "toggle5",
-      "title": "Einkaufsartikel 6 abhaken/Undo"
-    },
-    {
       "id": "edit0",
       "title": "Einkaufsartikel 1 bearbeiten"
     },
@@ -182,10 +186,6 @@
     {
       "id": "edit4",
       "title": "Einkaufsartikel 5 bearbeiten"
-    },
-    {
-      "id": "edit5",
-      "title": "Einkaufsartikel 6 bearbeiten"
     },
     {
       "id": "recipe0",
