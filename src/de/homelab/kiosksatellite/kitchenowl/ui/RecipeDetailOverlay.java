@@ -1,16 +1,21 @@
 // SPDX-License-Identifier: MIT
 package de.homelab.kiosksatellite.kitchenowl.ui;
 
+import de.homelab.kiosksatellite.kitchenowl.model.KitchenOwlModels.PortionScaler;
 import de.homelab.kiosksatellite.kitchenowl.model.KitchenOwlModels.RecipeDetail;
 import de.homelab.kiosksatellite.kitchenowl.model.KitchenOwlModels.RecipeIngredient;
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.TextUtils;
+import android.text.style.ReplacementSpan;
 import android.text.style.StyleSpan;
 import android.view.Gravity;
 import android.view.View;
@@ -21,7 +26,12 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import me.jxl.kiosk.plugins.KsTheme;
 import me.jxl.kiosk.plugins.OverlayFactory;
 
@@ -60,6 +70,8 @@ public final class RecipeDetailOverlay implements OverlayFactory {
         }
     }
 
+    private static final Pattern INLINE_NUMBER_PATTERN = Pattern.compile("([0-9]+(?:[.,][0-9]+)?)");
+
     private final RecipeDetail recipe;
     private final Bitmap photoBitmap;
     private final boolean enablePortionScaler;
@@ -69,6 +81,7 @@ public final class RecipeDetailOverlay implements OverlayFactory {
     private final Runnable onClose;
 
     private int targetPortions;
+    private final Set<Integer> completedStepIndices = new HashSet<>();
 
     public RecipeDetailOverlay(
         RecipeDetail recipe,
@@ -250,6 +263,10 @@ public final class RecipeDetailOverlay implements OverlayFactory {
         theme.styleText(ingHeading, 18f, 700, "onSurface");
         ingHeaderRow.addView(ingHeading, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
+        // Container for Markdown instructions so @ingredient pills re-scale live when portions change
+        final LinearLayout descriptionContainer = new LinearLayout(context);
+        descriptionContainer.setOrientation(LinearLayout.VERTICAL);
+
         final TextView portionLabel = new TextView(context);
         if (enablePortionScaler) {
             LinearLayout scalerBox = new LinearLayout(context);
@@ -260,7 +277,7 @@ public final class RecipeDetailOverlay implements OverlayFactory {
             minusBtn.setText("\u2212");
             theme.stylePill(minusBtn, false);
 
-            portionLabel.setText(targetPortions + (targetPortions == 1 ? " Port." : " Port."));
+            portionLabel.setText(targetPortions + " Port.");
             theme.styleText(portionLabel, 14f, 700, "onSurface");
             portionLabel.setPadding(theme.px(10), 0, theme.px(10), 0);
 
@@ -275,6 +292,7 @@ public final class RecipeDetailOverlay implements OverlayFactory {
                         targetPortions--;
                         portionLabel.setText(targetPortions + " Port.");
                         refreshTileAmounts(tileRefs);
+                        renderMarkdownDescription(context, theme, descriptionContainer, recipe.description);
                     }
                 }
             });
@@ -285,6 +303,7 @@ public final class RecipeDetailOverlay implements OverlayFactory {
                         targetPortions++;
                         portionLabel.setText(targetPortions + " Port.");
                         refreshTileAmounts(tileRefs);
+                        renderMarkdownDescription(context, theme, descriptionContainer, recipe.description);
                     }
                 }
             });
@@ -421,7 +440,11 @@ public final class RecipeDetailOverlay implements OverlayFactory {
         stepsLp.bottomMargin = theme.px(10);
         content.addView(stepsHeading, stepsLp);
 
-        renderMarkdownDescription(context, theme, content, recipe.description);
+        content.addView(descriptionContainer, new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ));
+        renderMarkdownDescription(context, theme, descriptionContainer, recipe.description);
 
         return shell;
     }
@@ -600,6 +623,7 @@ public final class RecipeDetailOverlay implements OverlayFactory {
         LinearLayout container,
         String rawMarkdown
     ) {
+        container.removeAllViews();
         if (rawMarkdown == null || rawMarkdown.trim().isEmpty()) {
             TextView empty = new TextView(context);
             empty.setText("Keine Zubereitung hinterlegt.");
@@ -626,6 +650,16 @@ public final class RecipeDetailOverlay implements OverlayFactory {
                 continue;
             }
 
+            // Blockquote (> quote)
+            if (trimmed.startsWith(">")) {
+                flushParagraph(context, theme, container, paragraphBuf);
+                String quoteText = trimmed.substring(1).trim();
+                if (!quoteText.isEmpty()) {
+                    addBlockquoteRow(context, theme, container, quoteText);
+                }
+                continue;
+            }
+
             // Markdown Heading (#, ##, ###)
             if (trimmed.startsWith("#")) {
                 flushParagraph(context, theme, container, paragraphBuf);
@@ -634,7 +668,7 @@ public final class RecipeDetailOverlay implements OverlayFactory {
                 String headingText = trimmed.substring(hashes).trim();
                 if (!headingText.isEmpty()) {
                     TextView hView = new TextView(context);
-                    hView.setText(parseInlineMarkdown(headingText));
+                    hView.setText(parseInlineMarkdown(theme, headingText, false));
                     float size = hashes <= 1 ? 17f : (hashes == 2 ? 16f : 15f);
                     theme.styleText(hView, size, 700, "onSurface");
                     LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(
@@ -645,6 +679,15 @@ public final class RecipeDetailOverlay implements OverlayFactory {
                     hLp.bottomMargin = theme.px(6);
                     container.addView(hView, hLp);
                 }
+                continue;
+            }
+
+            // Checklist item (- [ ] task / - [x] task)
+            if (trimmed.startsWith("- [ ] ") || trimmed.startsWith("- [x] ") || trimmed.startsWith("- [X] ")) {
+                flushParagraph(context, theme, container, paragraphBuf);
+                boolean checked = trimmed.charAt(3) == 'x' || trimmed.charAt(3) == 'X';
+                String taskText = trimmed.substring(6).trim();
+                addChecklistRow(context, theme, container, taskText, checked);
                 continue;
             }
 
@@ -666,7 +709,14 @@ public final class RecipeDetailOverlay implements OverlayFactory {
                 String numStr = trimmed.substring(0, splitIdx).replace(".", "").replace(")", "").trim();
                 String stepText = splitIdx < trimmed.length() ? trimmed.substring(splitIdx).trim() : "";
                 autoStepNum++;
-                addNumberedStepCard(context, theme, container, numStr.isEmpty() ? Integer.toString(autoStepNum) : numStr, stepText);
+                addNumberedStepCard(
+                    context,
+                    theme,
+                    container,
+                    autoStepNum,
+                    numStr.isEmpty() ? Integer.toString(autoStepNum) : numStr,
+                    stepText
+                );
                 continue;
             }
 
@@ -686,15 +736,80 @@ public final class RecipeDetailOverlay implements OverlayFactory {
         if (text.isEmpty()) return;
 
         TextView pView = new TextView(context);
-        pView.setText(parseInlineMarkdown(text));
+        pView.setText(parseInlineMarkdown(theme, text, true));
         theme.styleText(pView, 15f, 400, "onSurface");
-        pView.setLineSpacing(theme.px(5), 1.0f);
+        pView.setLineSpacing(theme.px(7), 1.0f);
         LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         );
         pLp.bottomMargin = theme.px(10);
         container.addView(pView, pLp);
+    }
+
+    private void addBlockquoteRow(Context context, KsTheme theme, LinearLayout container, String text) {
+        LinearLayout box = new LinearLayout(context);
+        box.setOrientation(LinearLayout.HORIZONTAL);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(safeColor(theme, "surfaceContainerHighest", Color.DKGRAY));
+        bg.setCornerRadius(theme.px(theme.radiusRow()));
+        box.setBackground(bg);
+        box.setPadding(theme.px(12), theme.px(10), theme.px(14), theme.px(10));
+
+        View accentBar = new View(context);
+        accentBar.setBackgroundColor(safeColor(theme, "primary", Color.rgb(16, 185, 129)));
+        LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(theme.px(3), LinearLayout.LayoutParams.MATCH_PARENT);
+        barLp.rightMargin = theme.px(10);
+        box.addView(accentBar, barLp);
+
+        TextView body = new TextView(context);
+        body.setText(parseInlineMarkdown(theme, text, true));
+        theme.styleText(body, 14f, 400, "onSurfaceVariant");
+        body.setLineSpacing(theme.px(6), 1.0f);
+        box.addView(body, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        lp.bottomMargin = theme.px(10);
+        container.addView(box, lp);
+    }
+
+    private void addChecklistRow(Context context, KsTheme theme, LinearLayout container, String text, boolean initialChecked) {
+        final LinearLayout row = new LinearLayout(context);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.TOP);
+
+        final TextView boxIcon = new TextView(context);
+        boxIcon.setText(initialChecked ? "\u2611" : "\u2610");
+        theme.styleText(boxIcon, 16f, 600, "primary");
+        boxIcon.setPadding(theme.px(2), 0, theme.px(10), 0);
+        row.addView(boxIcon);
+
+        TextView body = new TextView(context);
+        body.setText(parseInlineMarkdown(theme, text, true));
+        theme.styleText(body, 15f, 400, "onSurface");
+        body.setLineSpacing(theme.px(6), 1.0f);
+        row.addView(body, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        final boolean[] checked = new boolean[] { initialChecked };
+        row.setAlpha(initialChecked ? 0.55f : 1.0f);
+        row.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                checked[0] = !checked[0];
+                boxIcon.setText(checked[0] ? "\u2611" : "\u2610");
+                row.setAlpha(checked[0] ? 0.55f : 1.0f);
+            }
+        });
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        lp.bottomMargin = theme.px(8);
+        container.addView(row, lp);
     }
 
     private void addBulletRow(Context context, KsTheme theme, LinearLayout container, String text) {
@@ -709,9 +824,9 @@ public final class RecipeDetailOverlay implements OverlayFactory {
         row.addView(dot);
 
         TextView body = new TextView(context);
-        body.setText(parseInlineMarkdown(text));
+        body.setText(parseInlineMarkdown(theme, text, true));
         theme.styleText(body, 15f, 400, "onSurface");
-        body.setLineSpacing(theme.px(4), 1.0f);
+        body.setLineSpacing(theme.px(6), 1.0f);
         row.addView(body, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -722,7 +837,14 @@ public final class RecipeDetailOverlay implements OverlayFactory {
         container.addView(row, lp);
     }
 
-    private void addNumberedStepCard(Context context, final KsTheme theme, LinearLayout container, String stepNum, String text) {
+    private void addNumberedStepCard(
+        Context context,
+        final KsTheme theme,
+        LinearLayout container,
+        final int stepKey,
+        String stepNum,
+        String text
+    ) {
         final LinearLayout card = new LinearLayout(context);
         card.setOrientation(LinearLayout.HORIZONTAL);
         card.setGravity(Gravity.TOP);
@@ -732,8 +854,11 @@ public final class RecipeDetailOverlay implements OverlayFactory {
         card.setBackground(bg);
         card.setPadding(theme.px(12), theme.px(10), theme.px(14), theme.px(10));
 
+        final boolean isDone = completedStepIndices.contains(Integer.valueOf(stepKey));
+        card.setAlpha(isDone ? 0.52f : 1.0f);
+
         final TextView numBadge = new TextView(context);
-        numBadge.setText(stepNum);
+        numBadge.setText(isDone ? "\u2713" : stepNum);
         numBadge.setGravity(Gravity.CENTER);
         numBadge.setTextSize(12f);
         numBadge.setTypeface(Typeface.DEFAULT_BOLD);
@@ -748,19 +873,25 @@ public final class RecipeDetailOverlay implements OverlayFactory {
         card.addView(numBadge, numLp);
 
         TextView body = new TextView(context);
-        body.setText(parseInlineMarkdown(text));
+        body.setText(parseInlineMarkdown(theme, text, true));
         theme.styleText(body, 15f, 400, "onSurface");
-        body.setLineSpacing(theme.px(4), 1.0f);
+        body.setLineSpacing(theme.px(6), 1.0f);
         card.addView(body, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        final boolean[] done = new boolean[] { false };
         final String originalNum = stepNum;
         card.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                done[0] = !done[0];
-                card.setAlpha(done[0] ? 0.52f : 1.0f);
-                numBadge.setText(done[0] ? "\u2713" : originalNum);
+                Integer key = Integer.valueOf(stepKey);
+                if (completedStepIndices.contains(key)) {
+                    completedStepIndices.remove(key);
+                    card.setAlpha(1.0f);
+                    numBadge.setText(originalNum);
+                } else {
+                    completedStepIndices.add(key);
+                    card.setAlpha(0.52f);
+                    numBadge.setText("\u2713");
+                }
             }
         });
 
@@ -772,21 +903,80 @@ public final class RecipeDetailOverlay implements OverlayFactory {
         container.addView(card, lp);
     }
 
-    private static CharSequence parseInlineMarkdown(String text) {
+    private CharSequence parseInlineMarkdown(KsTheme theme, String text, boolean allowIngredientPills) {
         if (text == null || text.isEmpty()) return "";
         // Strip markdown links [label](url) -> label
         String cleaned = text.replaceAll("\\[([^\\]]+)\\]\\([^)]+\\)", "$1");
         cleaned = cleaned.replace(String.valueOf((char) 96), "");
 
+        int primaryColor = safeColor(theme, "primary", Color.rgb(16, 185, 129));
+        int onSurfaceColor = safeColor(theme, "onSurface", Color.WHITE);
+        int pillBg = Color.argb(46, Color.red(primaryColor), Color.green(primaryColor), Color.blue(primaryColor));
+        int pillStroke = Color.argb(145, Color.red(primaryColor), Color.green(primaryColor), Color.blue(primaryColor));
+
         SpannableStringBuilder sb = new SpannableStringBuilder();
         int i = 0;
         int len = cleaned.length();
         while (i < len) {
+            // KitchenOwl @ingredient_name or @ingredient_name{override} pill
+            if (allowIngredientPills && cleaned.charAt(i) == '@') {
+                int tokenEnd = i + 1;
+                while (tokenEnd < len && !isMentionDelimiter(cleaned.charAt(tokenEnd))) {
+                    tokenEnd++;
+                }
+                if (tokenEnd > i + 1) {
+                    String rawToken = cleaned.substring(i + 1, tokenEnd);
+                    String overrideDesc = null;
+                    int nextPos = tokenEnd;
+                    if (tokenEnd < len && cleaned.charAt(tokenEnd) == '{') {
+                        int closeBrace = cleaned.indexOf('}', tokenEnd + 1);
+                        if (closeBrace > tokenEnd) {
+                            overrideDesc = cleaned.substring(tokenEnd + 1, closeBrace);
+                            nextPos = closeBrace + 1;
+                        }
+                    }
+                    RecipeIngredient matched = findIngredientByMention(rawToken);
+                    if (matched != null) {
+                        String desc;
+                        if (overrideDesc != null) {
+                            String trimmedOverride = overrideDesc.trim();
+                            desc = trimmedOverride.isEmpty()
+                                ? ""
+                                : scaleInlineAmountText(trimmedOverride, recipe.yields, targetPortions);
+                        } else {
+                            desc = matched.formattedForPortions(recipe.yields, targetPortions);
+                        }
+                        String chipLabel = matched.name;
+                        if (desc != null && !desc.trim().isEmpty()) {
+                            chipLabel = matched.name + " (" + limitChipDescription(desc.trim()) + ")";
+                        }
+                        int startSpan = sb.length();
+                        sb.append(chipLabel);
+                        sb.setSpan(
+                            new IngredientChipSpan(
+                                pillBg,
+                                pillStroke,
+                                onSurfaceColor,
+                                theme.px(7),
+                                theme.px(2),
+                                theme.px(2),
+                                theme.px(7)
+                            ),
+                            startSpan,
+                            sb.length(),
+                            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                        );
+                        i = nextPos;
+                        continue;
+                    }
+                }
+            }
+
             if (i + 1 < len && cleaned.charAt(i) == '*' && cleaned.charAt(i + 1) == '*') {
                 int end = cleaned.indexOf("**", i + 2);
                 if (end > i + 2) {
                     int startSpan = sb.length();
-                    sb.append(cleaned.substring(i + 2, end));
+                    sb.append(parseInlineMarkdown(theme, cleaned.substring(i + 2, end), allowIngredientPills));
                     sb.setSpan(new StyleSpan(Typeface.BOLD), startSpan, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                     i = end + 2;
                     continue;
@@ -796,7 +986,7 @@ public final class RecipeDetailOverlay implements OverlayFactory {
                 int end = cleaned.indexOf("__", i + 2);
                 if (end > i + 2) {
                     int startSpan = sb.length();
-                    sb.append(cleaned.substring(i + 2, end));
+                    sb.append(parseInlineMarkdown(theme, cleaned.substring(i + 2, end), allowIngredientPills));
                     sb.setSpan(new StyleSpan(Typeface.BOLD), startSpan, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                     i = end + 2;
                     continue;
@@ -806,7 +996,17 @@ public final class RecipeDetailOverlay implements OverlayFactory {
                 int end = cleaned.indexOf('*', i + 1);
                 if (end > i + 1) {
                     int startSpan = sb.length();
-                    sb.append(cleaned.substring(i + 1, end));
+                    sb.append(parseInlineMarkdown(theme, cleaned.substring(i + 1, end), allowIngredientPills));
+                    sb.setSpan(new StyleSpan(Typeface.ITALIC), startSpan, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    i = end + 1;
+                    continue;
+                }
+            }
+            if (cleaned.charAt(i) == '_' && (i == 0 || Character.isWhitespace(cleaned.charAt(i - 1)))) {
+                int end = cleaned.indexOf('_', i + 1);
+                if (end > i + 1) {
+                    int startSpan = sb.length();
+                    sb.append(parseInlineMarkdown(theme, cleaned.substring(i + 1, end), allowIngredientPills));
                     sb.setSpan(new StyleSpan(Typeface.ITALIC), startSpan, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                     i = end + 1;
                     continue;
@@ -816,6 +1016,155 @@ public final class RecipeDetailOverlay implements OverlayFactory {
             i++;
         }
         return sb;
+    }
+
+    private RecipeIngredient findIngredientByMention(String rawToken) {
+        if (rawToken == null || rawToken.isEmpty() || recipe.ingredients.isEmpty()) return null;
+        String lookup = normalizeIngredientKey(rawToken.replace('_', ' '));
+        if (lookup.isEmpty()) return null;
+        for (RecipeIngredient ing : recipe.ingredients) {
+            if (normalizeIngredientKey(ing.name).equals(lookup)) {
+                return ing;
+            }
+        }
+        return null;
+    }
+
+    private static boolean isMentionDelimiter(char c) {
+        if (Character.isWhitespace(c)) return true;
+        switch (c) {
+            case '.': case '(': case ')': case (char) 92: case '/': case '?': case '*':
+            case '+': case ',': case '!': case '%': case '$': case '#': case '@':
+            case '^': case ';': case ':': case (char) 34: case '=': case '~': case '{': case '}':
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static String normalizeIngredientKey(String raw) {
+        if (raw == null) return "";
+        String lower = raw.toLowerCase(Locale.ROOT);
+        StringBuilder sb = new StringBuilder(lower.length());
+        for (int i = 0; i < lower.length(); i++) {
+            char c = lower.charAt(i);
+            if (c == '\n' || c == '\r') continue;
+            if (!Character.isWhitespace(c) && isMentionDelimiter(c)) continue;
+            sb.append(c);
+        }
+        return sb.toString().trim();
+    }
+
+    private static String scaleInlineAmountText(String raw, int baseYields, int targetYields) {
+        if (raw == null || raw.isEmpty() || baseYields <= 0 || targetYields <= 0 || baseYields == targetYields) {
+            return raw != null ? raw : "";
+        }
+        Matcher m = INLINE_NUMBER_PATTERN.matcher(raw);
+        StringBuffer sb = new StringBuffer();
+        while (m.find()) {
+            String numStr = m.group(1);
+            String replacement = numStr;
+            try {
+                double val = Double.parseDouble(numStr.replace(',', '.'));
+                replacement = PortionScaler.format(val, baseYields, targetYields);
+            } catch (NumberFormatException ignored) {
+                // Keep original token
+            }
+            m.appendReplacement(sb, Matcher.quoteReplacement(replacement));
+        }
+        m.appendTail(sb);
+        return sb.toString();
+    }
+
+    private static String limitChipDescription(String s) {
+        if (s == null) return "";
+        return s.length() > 18 ? (s.substring(0, 18) + "\u2026") : s;
+    }
+
+    /**
+     * Inline KitchenOwl-style rounded pill span for @ingredient mentions inside recipe steps.
+     */
+    private static final class IngredientChipSpan extends ReplacementSpan {
+        private final int bgColor;
+        private final int strokeColor;
+        private final int textColor;
+        private final int padH;
+        private final int padV;
+        private final int marginH;
+        private final int cornerRadius;
+
+        IngredientChipSpan(
+            int bgColor,
+            int strokeColor,
+            int textColor,
+            int padH,
+            int padV,
+            int marginH,
+            int cornerRadius
+        ) {
+            this.bgColor = bgColor;
+            this.strokeColor = strokeColor;
+            this.textColor = textColor;
+            this.padH = padH;
+            this.padV = padV;
+            this.marginH = marginH;
+            this.cornerRadius = cornerRadius;
+        }
+
+        @Override
+        public int getSize(Paint paint, CharSequence text, int start, int end, Paint.FontMetricsInt fm) {
+            boolean prevBold = paint.isFakeBoldText();
+            paint.setFakeBoldText(true);
+            float textWidth = paint.measureText(text, start, end);
+            paint.setFakeBoldText(prevBold);
+            return Math.round(textWidth + (padH * 2) + (marginH * 2));
+        }
+
+        @Override
+        public void draw(
+            Canvas canvas,
+            CharSequence text,
+            int start,
+            int end,
+            float x,
+            int top,
+            int y,
+            int bottom,
+            Paint paint
+        ) {
+            int origColor = paint.getColor();
+            Paint.Style origStyle = paint.getStyle();
+            float origStroke = paint.getStrokeWidth();
+            boolean origBold = paint.isFakeBoldText();
+
+            paint.setFakeBoldText(true);
+            float textWidth = paint.measureText(text, start, end);
+            Paint.FontMetricsInt fm = paint.getFontMetricsInt();
+
+            float rectLeft = x + marginH;
+            float rectRight = rectLeft + textWidth + (padH * 2);
+            float rectTop = Math.max(top, y + fm.ascent - padV);
+            float rectBottom = Math.min(bottom, y + fm.descent + padV);
+            RectF rect = new RectF(rectLeft, rectTop, rectRight, rectBottom);
+
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(bgColor);
+            canvas.drawRoundRect(rect, cornerRadius, cornerRadius, paint);
+
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(Math.max(1f, padV * 0.5f));
+            paint.setColor(strokeColor);
+            canvas.drawRoundRect(rect, cornerRadius, cornerRadius, paint);
+
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(textColor);
+            canvas.drawText(text, start, end, rectLeft + padH, y, paint);
+
+            paint.setColor(origColor);
+            paint.setStyle(origStyle);
+            paint.setStrokeWidth(origStroke);
+            paint.setFakeBoldText(origBold);
+        }
     }
 
     private static TextView createChip(Context context, KsTheme theme, String label, boolean accent) {
